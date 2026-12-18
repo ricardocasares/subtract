@@ -1,0 +1,21 @@
+{
+  "name": "elm-app",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "npm run types && vite",
+    "build": "npm run types && vite build",
+    "preview": "vite preview",
+    "types": "elm-ts-interop --output src/Main.elm.d.ts"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "4.3.3",
+    "@webgpu/types": "^0.1.74",
+    "elm": "^0.19.3-0",
+    "elm-ts-interop": "^0.0.8",
+    "tailwindcss": "4.3.3",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.4",
+    "vite-plugin-elm": "^3.0.1"
+  }
+}

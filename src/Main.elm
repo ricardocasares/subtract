@@ -3,15 +3,17 @@ module Main exposing (Model, Msg, main)
 import Browser
 import Browser.Dom
 import Browser.Events
-import Html exposing (Html, button, canvas, div, footer, span, text, textarea)
-import Html.Attributes exposing (class, height, id, spellcheck, title, type_, value, width)
+import Html exposing (Html, button, canvas, div, footer, pre, span, text, textarea)
+import Html.Attributes exposing (attribute, class, height, id, spellcheck, title, type_, value, width)
 import Html.Events exposing (onClick, onInput, preventDefaultOn)
+import Html.Lazy
 import InteropDefinitions as Interop
 import InteropPorts
 import Json.Decode as Decode
 import Phosphor
 import Task
 import Uniform
+import Wgsl
 
 
 main : Program Decode.Value Model Msg
@@ -130,7 +132,7 @@ fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
 
     let ink = mix(vec3f(1), vec3f(0, 1, 1), c) * mix(vec3f(1), vec3f(1, 0, 1), m) * mix(vec3f(1), vec3f(1, 1, 0), y);
     let paper = max(person, max(c, max(m, y)));
-    let dots = step(length(position.xy - cell), 6 * sqrt(abs(paper - brightness(cell))));
+    let dots = person * step(length(position.xy - cell), 6 * sqrt(abs(paper - brightness(cell))));
     return vec4f(ink * abs(paper - dots), 1);
 }
 """
@@ -554,14 +556,19 @@ view : Model -> Html Msg
 view model =
     div [ class "fixed inset-0 flex flex-col bg-black font-mono text-white" ]
         [ canvas [ id "canvas", width model.width, height model.height, class "absolute inset-0 size-full" ] []
-        , textarea
-            [ class "relative flex-1 resize-none bg-black/40 p-4 text-base outline-none"
-            , spellcheck False
-            , value model.code
-            , onInput CodeChanged
-            , preventDefaultOn "keydown" renderKey
+        , div [ class "relative flex-1 overflow-auto bg-black/40" ]
+            [ div [ class "grid min-h-full grid-cols-1 text-sm break-words" ]
+                [ Html.Lazy.lazy highlight model.code
+                , textarea
+                    [ class "col-start-1 row-start-1 resize-none overflow-hidden p-4 text-transparent caret-[#7aa2f7]/70 outline-none [caret-shape:block] selection:bg-[#515c7e]/50"
+                    , spellcheck False
+                    , value model.code
+                    , onInput CodeChanged
+                    , preventDefaultOn "keydown" renderKey
+                    ]
+                    []
+                ]
             ]
-            []
         , case status model of
             Broken message ->
                 div [ class "pointer-events-none absolute top-4 right-4 max-w-md rounded-md border border-red-400/40 bg-black/80 p-3 text-xs whitespace-pre-wrap text-red-400" ] [ text message ]
@@ -585,6 +592,38 @@ view model =
                 ]
             ]
         ]
+
+
+highlight : String -> Html msg
+highlight code =
+    pre [ class "col-start-1 row-start-1 p-4 text-[#a9b1d6] whitespace-pre-wrap [paint-order:stroke_fill] [-webkit-text-stroke:3px_black]", attribute "aria-hidden" "true" ]
+        (List.map
+            (\( kind, part ) ->
+                case kind of
+                    Wgsl.Plain ->
+                        text part
+
+                    Wgsl.Comment ->
+                        span [ class "text-[#565f89]" ] [ text part ]
+
+                    Wgsl.Number ->
+                        span [ class "text-[#ff9e64]" ] [ text part ]
+
+                    Wgsl.Keyword ->
+                        span [ class "text-[#bb9af7]" ] [ text part ]
+
+                    Wgsl.Type ->
+                        span [ class "text-[#2ac3de]" ] [ text part ]
+
+                    Wgsl.Attribute ->
+                        span [ class "text-[#e0af68]" ] [ text part ]
+
+                    Wgsl.Call ->
+                        span [ class "text-[#7aa2f7]" ] [ text part ]
+            )
+            (Wgsl.tokens code)
+            ++ [ text "\n" ]
+        )
 
 
 toggle : Phosphor.Icon -> Phosphor.Icon -> String -> Msg -> Bool -> Input -> Html Msg

@@ -43,26 +43,32 @@ suite =
         , test "binds audio sources" <|
             \_ ->
                 Uniform.parse """struct Uniforms {
-  volume: f32, // @volume
-  bands: vec3f, // @bands
+  volume: f32, // @mic.volume
+  bands: vec3f, // @mic.bands
+  level: f32, // @tab.volume
+  tones: vec3f, // @tab.bands
 }
 """
                     |> Expect.equal
-                        [ { offset = 0, scalar = Uniform.F32, count = 1, source = Uniform.Volume }
-                        , { offset = 16, scalar = Uniform.F32, count = 3, source = Uniform.Bands }
+                        [ { offset = 0, scalar = Uniform.F32, count = 1, source = Uniform.MicVolume }
+                        , { offset = 16, scalar = Uniform.F32, count = 3, source = Uniform.MicBands }
+                        , { offset = 28, scalar = Uniform.F32, count = 1, source = Uniform.TabVolume }
+                        , { offset = 32, scalar = Uniform.F32, count = 3, source = Uniform.TabBands }
                         ]
         , test "binds annotated resources to their binding" <|
             \_ ->
                 Uniform.bindings """@group(0) @binding(0) var<uniform> u: Uniforms;
-@group(0) @binding(1) var front: texture_external; // @cam
-@group(0) @binding(3) var back: texture_external;  // @cam
+@group(0) @binding(1) var front: texture_external; // @cam.frame
+@group(0) @binding(3) var back: texture_external;  // @cam.frame
 @group(0) @binding(2) var bilinear: sampler;       // @sampler
 @group(0) @binding(4) var other: sampler;
+@group(0) @binding(5) var screen: texture_external; // @tab.frame
 """
                     |> Expect.equal
-                        [ { binding = 1, resource = Uniform.Cam }
-                        , { binding = 3, resource = Uniform.Cam }
+                        [ { binding = 1, resource = Uniform.CamFrame }
+                        , { binding = 3, resource = Uniform.CamFrame }
                         , { binding = 2, resource = Uniform.Sampler }
+                        , { binding = 5, resource = Uniform.TabFrame }
                         ]
         , test "annotations outside a struct are ignored" <|
             \_ ->

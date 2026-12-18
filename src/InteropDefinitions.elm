@@ -25,12 +25,14 @@ them back, it never looks inside.
 type FromElm
     = AcquireGpu { canvas : String }
     | CompileShader { gpu : Json.Decode.Value, code : String, cams : List Int, samplers : List Int }
-    | Draw { gpu : Json.Decode.Value, pipeline : Json.Decode.Value, uniforms : List { offset : Int, scalar : Uniform.Scalar, values : List Float }, cams : List { binding : Int, cam : Json.Decode.Value }, samplers : List Int, volumes : List { offset : Int, mic : Json.Decode.Value }, bands : List { offset : Int, mic : Json.Decode.Value } }
+    | Draw { gpu : Json.Decode.Value, pipeline : Json.Decode.Value, uniforms : List { offset : Int, scalar : Uniform.Scalar, values : List Float }, cams : List { binding : Int, cam : Json.Decode.Value }, tabs : List { binding : Int, tab : Json.Decode.Value }, samplers : List Int, volumes : List { offset : Int, audio : Json.Decode.Value }, bands : List { offset : Int, audio : Json.Decode.Value } }
     | ListDevices { kind : Kind }
     | AcquireCam { device : String }
     | ReleaseCam { cam : Json.Decode.Value }
     | AcquireMic { device : String }
     | ReleaseMic { mic : Json.Decode.Value }
+    | AcquireTab
+    | ReleaseTab { tab : Json.Decode.Value }
     | ReadLocalStorage { key : String }
     | WriteLocalStorage { key : String, value : Maybe String }
     | Copy { text : String }
@@ -54,6 +56,9 @@ type ToElm
     | AcquireCamErr { device : String, error : String }
     | AcquireMicOk { device : String, mic : Json.Decode.Value }
     | AcquireMicErr { device : String, error : String }
+    | AcquireTabOk { tab : Json.Decode.Value, audio : Bool }
+    | AcquireTabErr { error : String }
+    | TabLost
     | ReadLocalStorageOk { key : String, value : Maybe String }
     | ReadLocalStorageErr { key : String, error : String }
     | WriteLocalStorageOk { key : String }
@@ -71,7 +76,7 @@ type alias Flags =
 fromElm : Encoder FromElm
 fromElm =
     TsEncode.union
-        (\acquireGpu compileShader draw listDevices acquireCam releaseCam acquireMic releaseMic readLocalStorage writeLocalStorage copy replaceText value ->
+        (\acquireGpu compileShader draw listDevices acquireCam releaseCam acquireMic releaseMic acquireTab releaseTab readLocalStorage writeLocalStorage copy replaceText value ->
             case value of
                 AcquireGpu data ->
                     acquireGpu data
@@ -96,6 +101,12 @@ fromElm =
 
                 ReleaseMic data ->
                     releaseMic data
+
+                AcquireTab ->
+                    acquireTab
+
+                ReleaseTab data ->
+                    releaseTab data
 
                 ReadLocalStorage data ->
                     readLocalStorage data
@@ -145,6 +156,15 @@ fromElm =
                             ]
                         )
                     )
+                , TsEncode.required "tabs"
+                    .tabs
+                    (TsEncode.list
+                        (TsEncode.object
+                            [ TsEncode.required "binding" .binding TsEncode.int
+                            , TsEncode.required "tab" .tab TsEncode.value
+                            ]
+                        )
+                    )
                 , TsEncode.required "samplers" .samplers (TsEncode.list TsEncode.int)
                 , TsEncode.required "volumes" .volumes (TsEncode.list audio)
                 , TsEncode.required "bands" .bands (TsEncode.list audio)
@@ -189,6 +209,12 @@ fromElm =
                 [ TsEncode.required "mic" .mic TsEncode.value
                 ]
             )
+        |> TsEncode.variant0 "AcquireTab"
+        |> TsEncode.variantTagged "ReleaseTab"
+            (TsEncode.object
+                [ TsEncode.required "tab" .tab TsEncode.value
+                ]
+            )
         |> TsEncode.variantTagged "ReadLocalStorage"
             (TsEncode.object
                 [ TsEncode.required "key" .key TsEncode.string
@@ -218,11 +244,11 @@ fromElm =
         |> TsEncode.buildUnion
 
 
-audio : Encoder { offset : Int, mic : Json.Decode.Value }
+audio : Encoder { offset : Int, audio : Json.Decode.Value }
 audio =
     TsEncode.object
         [ TsEncode.required "offset" .offset TsEncode.int
-        , TsEncode.required "mic" .mic TsEncode.value
+        , TsEncode.required "audio" .audio TsEncode.value
         ]
 
 
@@ -260,6 +286,9 @@ toElm =
         , ( "AcquireCamErr", TsDecode.map2 (\device error -> AcquireCamErr { device = device, error = error }) (TsDecode.field "device" TsDecode.string) (TsDecode.field "error" TsDecode.string) )
         , ( "AcquireMicOk", TsDecode.map2 (\device mic -> AcquireMicOk { device = device, mic = mic }) (TsDecode.field "device" TsDecode.string) (TsDecode.field "mic" TsDecode.value) )
         , ( "AcquireMicErr", TsDecode.map2 (\device error -> AcquireMicErr { device = device, error = error }) (TsDecode.field "device" TsDecode.string) (TsDecode.field "error" TsDecode.string) )
+        , ( "AcquireTabOk", TsDecode.map2 (\tab audible -> AcquireTabOk { tab = tab, audio = audible }) (TsDecode.field "tab" TsDecode.value) (TsDecode.field "audio" TsDecode.bool) )
+        , ( "AcquireTabErr", TsDecode.map (\error -> AcquireTabErr { error = error }) (TsDecode.field "error" TsDecode.string) )
+        , ( "TabLost", TsDecode.succeed TabLost )
         , ( "ReadLocalStorageOk", TsDecode.map2 (\key value -> ReadLocalStorageOk { key = key, value = value }) (TsDecode.field "key" TsDecode.string) (TsDecode.field "value" (TsDecode.nullable TsDecode.string)) )
         , ( "ReadLocalStorageErr", TsDecode.map2 (\key error -> ReadLocalStorageErr { key = key, error = error }) (TsDecode.field "key" TsDecode.string) (TsDecode.field "error" TsDecode.string) )
         , ( "WriteLocalStorageOk", TsDecode.map (\key -> WriteLocalStorageOk { key = key }) (TsDecode.field "key" TsDecode.string) )

@@ -14,6 +14,10 @@ type Mic = {
   analyser: AnalyserNode;
 };
 
+type Tab = Mic & {
+  video: HTMLVideoElement;
+};
+
 //-- INIT
 
 const {
@@ -150,8 +154,8 @@ subscribe(async (msg) => {
         });
       }
 
-      for (const { offset, mic } of msg.data.volumes) {
-        const { analyser } = mic as unknown as Mic;
+      for (const { offset, audio } of msg.data.volumes) {
+        const { analyser } = audio as unknown as Mic;
         const wave = new Uint8Array(analyser.fftSize);
 
         analyser.getByteTimeDomainData(wave);
@@ -165,8 +169,8 @@ subscribe(async (msg) => {
         );
       }
 
-      for (const { offset, mic } of msg.data.bands) {
-        const { analyser, context } = mic as unknown as Mic;
+      for (const { offset, audio } of msg.data.bands) {
+        const { analyser, context } = audio as unknown as Mic;
         const bins = new Uint8Array(analyser.frequencyBinCount);
         const edges = [0, 250, 4000, 16000].map((hertz) =>
           Math.round((hertz / (context.sampleRate / 2)) * bins.length),
@@ -209,6 +213,12 @@ subscribe(async (msg) => {
               binding,
               resource: device.importExternalTexture({
                 source: cam as unknown as HTMLVideoElement,
+              }),
+            })),
+            ...msg.data.tabs.map(({ binding, tab }) => ({
+              binding,
+              resource: device.importExternalTexture({
+                source: (tab as unknown as Tab).video,
               }),
             })),
             ...msg.data.samplers.map((binding) => ({
@@ -313,6 +323,50 @@ subscribe(async (msg) => {
 
     case "ReleaseMic": {
       const { stream, context } = msg.data.mic as unknown as Mic;
+
+      stream.getTracks().forEach((track) => track.stop());
+
+      return void context.close();
+    }
+
+    case "AcquireTab":
+      try {
+        const stream = await navigator.mediaDevices.getDisplayMedia({
+          video: { displaySurface: "browser" },
+          audio: true,
+        });
+        const context = new AudioContext();
+        const analyser = context.createAnalyser();
+        const video = document.createElement("video");
+        const audio = stream.getAudioTracks().length > 0;
+
+        if (audio) context.createMediaStreamSource(stream).connect(analyser);
+
+        video.muted = true;
+        video.playsInline = true;
+        video.srcObject = stream;
+
+        await video.play();
+
+        stream
+          .getVideoTracks()
+          .forEach((track) =>
+            track.addEventListener("ended", () => send({ tag: "TabLost" })),
+          );
+
+        const tab: Tab = { stream, context, analyser, video };
+
+        return send({
+          tag: "AcquireTabOk",
+          tab: tab as unknown as JsonValue,
+          audio,
+        });
+      } catch (error) {
+        return send({ tag: "AcquireTabErr", error: String(error) });
+      }
+
+    case "ReleaseTab": {
+      const { stream, context } = msg.data.tab as unknown as Tab;
 
       stream.getTracks().forEach((track) => track.stop());
 

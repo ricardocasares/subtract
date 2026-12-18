@@ -19,8 +19,10 @@ type Source
     = Mouse
     | Resolution
     | Time
-    | Volume
-    | Bands
+    | MicVolume
+    | MicBands
+    | TabVolume
+    | TabBands
 
 
 type alias Binding =
@@ -30,7 +32,8 @@ type alias Binding =
 
 
 type Resource
-    = Cam
+    = CamFrame
+    | TabFrame
     | Sampler
 
 
@@ -60,8 +63,11 @@ resource word =
     if word == "@sampler" then
         Just Sampler
 
-    else if word == "@cam" then
-        Just Cam
+    else if word == "@cam.frame" then
+        Just CamFrame
+
+    else if word == "@tab.frame" then
+        Just TabFrame
 
     else
         Nothing
@@ -174,11 +180,17 @@ source word =
         "@time" ->
             Just Time
 
-        "@volume" ->
-            Just Volume
+        "@mic.volume" ->
+            Just MicVolume
 
-        "@bands" ->
-            Just Bands
+        "@mic.bands" ->
+            Just MicBands
+
+        "@tab.volume" ->
+            Just TabVolume
+
+        "@tab.bands" ->
+            Just TabBands
 
         _ ->
             Nothing

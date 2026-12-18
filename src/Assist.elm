@@ -170,10 +170,13 @@ How the playground runs the shader:
   - @resolution: the canvas size in pixels, two values.
   - @time: seconds since the page opened, one value.
   - @mouse: the pointer's position in pixels, two values.
-  - @volume: how loud the microphone is, 0 to 1, one f32.
-  - @bands: the microphone's low, middle and high frequencies, 0 to 1 each, a vec3f.
-- Another binding is filled when a line comment after its declaration, on its line, has one of these words. Both are for the fragment stage only.
-  - @cam: a texture_external with the camera's picture, sampled with textureSampleBaseClampToEdge.
+  - @mic.volume: how loud the microphone is, 0 to 1, one f32.
+  - @mic.bands: the microphone's low, middle and high frequencies, 0 to 1 each, a vec3f.
+  - @tab.volume: how loud the browser tab the user shares is, 0 to 1, one f32.
+  - @tab.bands: the shared tab's low, middle and high frequencies, 0 to 1 each, a vec3f.
+- Another binding is filled when a line comment after its declaration, on its line, has one of these words. All are for the fragment stage only.
+  - @cam.frame: a texture_external with the camera's picture, sampled with textureSampleBaseClampToEdge.
+  - @tab.frame: a texture_external with the shared tab's picture, sampled the same way.
   - @sampler: a sampler that filters linearly.
 - Nothing else is bound: no other textures, buffers or uniforms exist.
 

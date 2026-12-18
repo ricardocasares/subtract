@@ -51,6 +51,7 @@ type alias Model =
     , mouse : { x : Float, y : Float }
     , cam : Input
     , mic : Input
+    , tab : Stream { handle : Decode.Value, audio : Bool }
     , gpu : Gpu
     , openai : OpenAi
     , assist : Assist
@@ -93,16 +94,16 @@ type alias Chosen =
 
 
 type alias Input =
-    { stream : Stream
+    { stream : Stream Decode.Value
     , device : Maybe String
     , devices : List { id : String, label : String }
     }
 
 
-type Stream
+type Stream handle
     = Closed
     | Opening
-    | Open Decode.Value
+    | Open handle
     | Failed String
 
 
@@ -127,6 +128,7 @@ init _ =
       , mouse = { x = 0, y = 0 }
       , cam = { stream = Closed, device = Nothing, devices = [] }
       , mic = { stream = Closed, device = Nothing, devices = [] }
+      , tab = Closed
       , gpu = Acquiring
       , openai = SignedOut
       , assist = Resting
@@ -152,12 +154,12 @@ shader =
     resolution: vec2f, // @resolution
     time: f32,         // @time
     mouse: vec2u,      // @mouse
-    volume: f32,       // @volume
-    bands: vec3f,      // @bands
+    volume: f32,       // @mic.volume
+    bands: vec3f,      // @mic.bands
 }
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
-@group(0) @binding(1) var cam: texture_external; // @cam
+@group(0) @binding(1) var cam: texture_external; // @cam.frame
 @group(0) @binding(2) var bilinear: sampler;     // @sampler
 
 @vertex
@@ -333,20 +335,37 @@ settle model =
 
         ( mic, micAction ) =
             sync used.mic model.mic
+
+        ( tab, tabCmd ) =
+            case ( used.tab, model.tab ) of
+                ( False, Open { handle } ) ->
+                    ( Closed, InteropPorts.fromElm (Interop.ReleaseTab { tab = handle }) )
+
+                ( False, _ ) ->
+                    ( Closed, Cmd.none )
+
+                ( True, _ ) ->
+                    ( model.tab, Cmd.none )
     in
-    ( { model | cam = cam, mic = mic }, Cmd.batch [ camCmd camAction, micCmd micAction ] )
+    ( { model | cam = cam, mic = mic, tab = tab }, Cmd.batch [ camCmd camAction, micCmd micAction, tabCmd ] )
 
 
-usage : Gpu -> { cam : Bool, mic : Bool }
+usage : Gpu -> { cam : Bool, mic : Bool, tab : Bool, sound : Bool }
 usage gpu =
     case gpu of
         Acquired { uniforms, bindings } ->
-            { cam = List.any (\{ resource } -> resource == Uniform.Cam) bindings
-            , mic = List.any (\{ source } -> source == Uniform.Volume || source == Uniform.Bands) uniforms
+            let
+                sound =
+                    List.any (\{ source } -> source == Uniform.TabVolume || source == Uniform.TabBands) uniforms
+            in
+            { cam = List.any (\{ resource } -> resource == Uniform.CamFrame) bindings
+            , mic = List.any (\{ source } -> source == Uniform.MicVolume || source == Uniform.MicBands) uniforms
+            , tab = sound || List.any (\{ resource } -> resource == Uniform.TabFrame) bindings
+            , sound = sound
             }
 
         _ ->
-            { cam = False, mic = False }
+            { cam = False, mic = False, tab = False, sound = False }
 
 
 camCmd : Action -> Cmd Msg
@@ -394,7 +413,10 @@ compile gpu code =
                 List.filterMap
                     (\{ binding, resource } ->
                         case resource of
-                            Uniform.Cam ->
+                            Uniform.CamFrame ->
+                                Just binding
+
+                            Uniform.TabFrame ->
                                 Just binding
 
                             Uniform.Sampler ->
@@ -414,7 +436,10 @@ samplers bindings =
                 Uniform.Sampler ->
                     Just binding
 
-                Uniform.Cam ->
+                Uniform.CamFrame ->
+                    Nothing
+
+                Uniform.TabFrame ->
                     Nothing
         )
         bindings
@@ -438,11 +463,13 @@ type Msg
     | MouseMoved Float Float
     | CamPressed
     | MicPressed
+    | SharePressed
     | OptionChanged Bool
     | KeyRepeated
     | HidePressed
     | EditorFocused (Result Browser.Dom.Error ())
     | CyclePressed Interop.Kind
+    | ShareKeyed
     | OpenAiPressed
     | CodePressed
     | GotCode (Result String Codex.Code)
@@ -575,20 +602,36 @@ update msg model =
                                     List.filterMap
                                         (\{ binding, resource } ->
                                             case resource of
-                                                Uniform.Cam ->
-                                                    case model.cam.stream of
-                                                        Open cam ->
-                                                            Just { binding = binding, cam = cam }
+                                                Uniform.CamFrame ->
+                                                    Maybe.map (\cam -> { binding = binding, cam = cam }) (open model.cam.stream)
 
-                                                        _ ->
-                                                            Nothing
+                                                Uniform.TabFrame ->
+                                                    Nothing
+
+                                                Uniform.Sampler ->
+                                                    Nothing
+                                        )
+                                        bindings
+
+                                shared =
+                                    Maybe.map .handle (open model.tab)
+
+                                tabs =
+                                    List.filterMap
+                                        (\{ binding, resource } ->
+                                            case resource of
+                                                Uniform.TabFrame ->
+                                                    Maybe.map (\tab -> { binding = binding, tab = tab }) shared
+
+                                                Uniform.CamFrame ->
+                                                    Nothing
 
                                                 Uniform.Sampler ->
                                                     Nothing
                                         )
                                         bindings
                             in
-                            if List.length cams + List.length (samplers bindings) == List.length bindings then
+                            if List.length cams + List.length tabs + List.length (samplers bindings) == List.length bindings then
                                 InteropPorts.fromElm
                                     (Interop.Draw
                                         { gpu = handle
@@ -612,9 +655,10 @@ update msg model =
                                                         )
                                                 )
                                                 uniforms
-                                        , volumes = audio Uniform.Volume 1 model.mic uniforms
-                                        , bands = audio Uniform.Bands 3 model.mic uniforms
+                                        , volumes = audio Uniform.MicVolume 1 (open model.mic.stream) uniforms ++ audio Uniform.TabVolume 1 shared uniforms
+                                        , bands = audio Uniform.MicBands 3 (open model.mic.stream) uniforms ++ audio Uniform.TabBands 3 shared uniforms
                                         , cams = cams
+                                        , tabs = tabs
                                         , samplers = samplers bindings
                                         }
                                     )
@@ -637,6 +681,20 @@ update msg model =
 
         MicPressed ->
             ( model, InteropPorts.fromElm (Interop.ListDevices { kind = Interop.Mic }) )
+
+        SharePressed ->
+            case ( (usage model.gpu).tab, model.tab ) of
+                ( _, Open { handle } ) ->
+                    ( { model | tab = Closed }, InteropPorts.fromElm (Interop.ReleaseTab { tab = handle }) )
+
+                ( True, Closed ) ->
+                    ( { model | tab = Opening }, InteropPorts.fromElm Interop.AcquireTab )
+
+                ( True, Failed _ ) ->
+                    ( { model | tab = Opening }, InteropPorts.fromElm Interop.AcquireTab )
+
+                _ ->
+                    ( model, Cmd.none )
 
         OptionChanged held ->
             ( { model | option = held }, Cmd.none )
@@ -666,6 +724,13 @@ update msg model =
 
                 ( False, _ ) ->
                     ( model, Cmd.none )
+
+        ShareKeyed ->
+            if model.option then
+                update SharePressed model
+
+            else
+                ( model, Cmd.none )
 
         OpenAiPressed ->
             ( { model | openai = Requesting, assist = Resting }, ask GotCode Codex.askCode )
@@ -869,6 +934,30 @@ update msg model =
                 _ ->
                     ( model, Cmd.none )
 
+        GotInterop (Ok (Interop.AcquireTabOk shared)) ->
+            case model.tab of
+                Opening ->
+                    ( { model | tab = Open { handle = shared.tab, audio = shared.audio } }, Cmd.none )
+
+                _ ->
+                    ( model, InteropPorts.fromElm (Interop.ReleaseTab { tab = shared.tab }) )
+
+        GotInterop (Ok (Interop.AcquireTabErr { error })) ->
+            case model.tab of
+                Opening ->
+                    ( { model | tab = Failed error }, Cmd.none )
+
+                _ ->
+                    ( model, Cmd.none )
+
+        GotInterop (Ok Interop.TabLost) ->
+            case model.tab of
+                Open { handle } ->
+                    ( { model | tab = Closed }, InteropPorts.fromElm (Interop.ReleaseTab { tab = handle }) )
+
+                _ ->
+                    ( model, Cmd.none )
+
         GotInterop (Ok (Interop.ReadLocalStorageOk stored)) ->
             if stored.key == keys.settings then
                 case Maybe.map (Decode.decodeString preference) stored.value of
@@ -1017,21 +1106,31 @@ fail error input =
             { input | stream = Failed error }
 
 
-audio : Uniform.Source -> Int -> Input -> List Uniform.Uniform -> List { offset : Int, mic : Decode.Value }
-audio wanted size input uniforms =
-    case input.stream of
-        Open mic ->
+open : Stream handle -> Maybe handle
+open stream =
+    case stream of
+        Open handle ->
+            Just handle
+
+        _ ->
+            Nothing
+
+
+audio : Uniform.Source -> Int -> Maybe Decode.Value -> List Uniform.Uniform -> List { offset : Int, audio : Decode.Value }
+audio wanted size stream uniforms =
+    case stream of
+        Just handle ->
             List.filterMap
                 (\{ offset, count, source } ->
                     if source == wanted && count >= size then
-                        Just { offset = offset, mic = mic }
+                        Just { offset = offset, audio = handle }
 
                     else
                         Nothing
                 )
                 uniforms
 
-        _ ->
+        Nothing ->
             []
 
 
@@ -1110,6 +1209,8 @@ view model =
                 , toggle Phosphor.videoCamera Phosphor.videoCameraSlash "camera" CamPressed (usage model.gpu).cam model.cam
                 , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
                 , toggle Phosphor.microphone Phosphor.microphoneSlash "microphone" MicPressed (usage model.gpu).mic model.mic
+                , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
+                , share (usage model.gpu).tab model.tab
                 ]
             , div [ class "flex shrink-0 items-center gap-0.5" ]
                 [ provider model.assist model.openai
@@ -1328,6 +1429,39 @@ toggle on off name pressed used input =
         ]
 
 
+share : Bool -> Stream handle -> Html Msg
+share used stream =
+    button
+        [ type_ "button"
+        , class "flex h-6 items-center rounded-sm px-1 outline-none hover:bg-muted disabled:pointer-events-none disabled:opacity-50"
+        , class
+            (case ( used, stream ) of
+                ( True, Closed ) ->
+                    "animate-pulse text-yellow-400"
+
+                ( _, Open _ ) ->
+                    "text-green-400"
+
+                ( _, Failed _ ) ->
+                    "text-red-400"
+
+                _ ->
+                    "hover:text-foreground"
+            )
+        , title
+            (case stream of
+                Open _ ->
+                    "stop sharing the tab"
+
+                _ ->
+                    "share a tab"
+            )
+        , disabled (not used && open stream == Nothing)
+        , onClick SharePressed
+        ]
+        [ Phosphor.browsers Phosphor.Regular |> Phosphor.withClass "size-4" |> Phosphor.toHtml [] ]
+
+
 {-| Cmd + Enter renders, Option + Enter on a comment asks Open AI, Tab and Shift + Tab indent. Any other key fails the decoder, so it is left alone.
 -}
 keydown : Decode.Decoder ( Msg, Bool )
@@ -1395,10 +1529,16 @@ cycle =
                     ( True, False, "KeyM" ) ->
                         Decode.succeed (CyclePressed Interop.Mic)
 
+                    ( True, False, "KeyT" ) ->
+                        Decode.succeed ShareKeyed
+
                     ( True, True, "KeyC" ) ->
                         Decode.succeed KeyRepeated
 
                     ( True, True, "KeyM" ) ->
+                        Decode.succeed KeyRepeated
+
+                    ( True, True, "KeyT" ) ->
                         Decode.succeed KeyRepeated
 
                     _ ->
@@ -1466,12 +1606,15 @@ health model =
                     Busy "compiling…"
 
                 ( Nothing, Just _ ) ->
-                    case ( model.cam.stream, model.mic.stream, model.openai ) of
-                        ( Failed message, _, _ ) ->
+                    case ( ( model.cam.stream, model.mic.stream ), model.tab, model.openai ) of
+                        ( ( Failed message, _ ), _, _ ) ->
                             Broken ("cam: " ++ message)
 
-                        ( _, Failed message, _ ) ->
+                        ( ( _, Failed message ), _, _ ) ->
                             Broken ("mic: " ++ message)
+
+                        ( _, Failed message, _ ) ->
+                            Broken ("tab: " ++ message)
 
                         ( _, _, Refused message ) ->
                             Broken ("openai: " ++ message)
@@ -1481,7 +1624,7 @@ health model =
                                 used =
                                     usage model.gpu
                             in
-                            case List.filterMap identity [ pending "camera" used.cam model.cam.stream, pending "microphone" used.mic model.mic.stream ] of
+                            case List.filterMap identity [ pending "camera" used.cam model.cam.stream, pending "microphone" used.mic model.mic.stream, pending "tab" used.tab model.tab, silent used.sound model.tab ] of
                                 [] ->
                                     Ready
 
@@ -1489,7 +1632,21 @@ health model =
                                     Busy (String.join ", " hints)
 
 
-pending : String -> Bool -> Stream -> Maybe String
+silent : Bool -> Stream { handle : Decode.Value, audio : Bool } -> Maybe String
+silent used stream =
+    case ( used, stream ) of
+        ( True, Open shared ) ->
+            if shared.audio then
+                Nothing
+
+            else
+                Just "tab shared without audio"
+
+        _ ->
+            Nothing
+
+
+pending : String -> Bool -> Stream handle -> Maybe String
 pending name used stream =
     case stream of
         Opening ->

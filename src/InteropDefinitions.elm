@@ -34,6 +34,7 @@ type FromElm
     | ReadLocalStorage { key : String }
     | WriteLocalStorage { key : String, value : Maybe String }
     | Copy { text : String }
+    | ReplaceText { from : Int, to : Int, text : String, start : Int, end : Int }
 
 
 type Kind
@@ -45,7 +46,7 @@ type ToElm
     = AcquireGpuOk { gpu : Json.Decode.Value }
     | AcquireGpuErr { error : String }
     | CompileShaderOk { pipeline : Json.Decode.Value, code : String }
-    | CompileShaderErr { error : String }
+    | CompileShaderErr { code : String, error : String }
     | GpuLost { error : String }
     | ListDevicesOk { kind : Kind, devices : List { id : String, label : String } }
     | ListDevicesErr { kind : Kind, error : String }
@@ -59,6 +60,8 @@ type ToElm
     | WriteLocalStorageErr { key : String, error : String }
     | CopyOk
     | CopyErr { error : String }
+    | ReplaceTextOk
+    | ReplaceTextErr { error : String }
 
 
 type alias Flags =
@@ -68,7 +71,7 @@ type alias Flags =
 fromElm : Encoder FromElm
 fromElm =
     TsEncode.union
-        (\acquireGpu compileShader draw listDevices acquireCam releaseCam acquireMic releaseMic readLocalStorage writeLocalStorage copy value ->
+        (\acquireGpu compileShader draw listDevices acquireCam releaseCam acquireMic releaseMic readLocalStorage writeLocalStorage copy replaceText value ->
             case value of
                 AcquireGpu data ->
                     acquireGpu data
@@ -102,6 +105,9 @@ fromElm =
 
                 Copy data ->
                     copy data
+
+                ReplaceText data ->
+                    replaceText data
         )
         |> TsEncode.variantTagged "AcquireGpu"
             (TsEncode.object
@@ -199,6 +205,15 @@ fromElm =
                 [ TsEncode.required "text" .text TsEncode.string
                 ]
             )
+        |> TsEncode.variantTagged "ReplaceText"
+            (TsEncode.object
+                [ TsEncode.required "from" .from TsEncode.int
+                , TsEncode.required "to" .to TsEncode.int
+                , TsEncode.required "text" .text TsEncode.string
+                , TsEncode.required "start" .start TsEncode.int
+                , TsEncode.required "end" .end TsEncode.int
+                ]
+            )
         |> TsEncode.buildUnion
 
 
@@ -236,7 +251,7 @@ toElm =
         [ ( "AcquireGpuOk", TsDecode.map (\gpu -> AcquireGpuOk { gpu = gpu }) (TsDecode.field "gpu" TsDecode.value) )
         , ( "AcquireGpuErr", TsDecode.map (\error -> AcquireGpuErr { error = error }) (TsDecode.field "error" TsDecode.string) )
         , ( "CompileShaderOk", TsDecode.map2 (\pipeline code -> CompileShaderOk { pipeline = pipeline, code = code }) (TsDecode.field "pipeline" TsDecode.value) (TsDecode.field "code" TsDecode.string) )
-        , ( "CompileShaderErr", TsDecode.map (\error -> CompileShaderErr { error = error }) (TsDecode.field "error" TsDecode.string) )
+        , ( "CompileShaderErr", TsDecode.map2 (\code error -> CompileShaderErr { code = code, error = error }) (TsDecode.field "code" TsDecode.string) (TsDecode.field "error" TsDecode.string) )
         , ( "GpuLost", TsDecode.map (\error -> GpuLost { error = error }) (TsDecode.field "error" TsDecode.string) )
         , ( "ListDevicesOk", TsDecode.map2 (\found devices -> ListDevicesOk { kind = found, devices = devices }) (TsDecode.field "kind" kind) (TsDecode.field "devices" (TsDecode.list entry)) )
         , ( "ListDevicesErr", TsDecode.map2 (\found error -> ListDevicesErr { kind = found, error = error }) (TsDecode.field "kind" kind) (TsDecode.field "error" TsDecode.string) )
@@ -250,6 +265,8 @@ toElm =
         , ( "WriteLocalStorageErr", TsDecode.map2 (\key error -> WriteLocalStorageErr { key = key, error = error }) (TsDecode.field "key" TsDecode.string) (TsDecode.field "error" TsDecode.string) )
         , ( "CopyOk", TsDecode.succeed CopyOk )
         , ( "CopyErr", TsDecode.map (\error -> CopyErr { error = error }) (TsDecode.field "error" TsDecode.string) )
+        , ( "ReplaceTextOk", TsDecode.succeed ReplaceTextOk )
+        , ( "ReplaceTextErr", TsDecode.map (\error -> ReplaceTextErr { error = error }) (TsDecode.field "error" TsDecode.string) )
         ]
 
 

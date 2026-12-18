@@ -117,7 +117,11 @@ subscribe(async (msg) => {
       const error = await device.popErrorScope();
 
       if (error) {
-        return send({ tag: "CompileShaderErr", error: error.message });
+        return send({
+          tag: "CompileShaderErr",
+          code: msg.data.code,
+          error: error.message,
+        });
       }
 
       return send({
@@ -350,5 +354,28 @@ subscribe(async (msg) => {
       } catch (error) {
         return send({ tag: "CopyErr", error: String(error) });
       }
+
+    case "ReplaceText": {
+      const { from, to, text, start, end } = msg.data;
+      const field = document.activeElement;
+
+      if (!(field instanceof HTMLTextAreaElement)) {
+        return send({ tag: "ReplaceTextErr", error: "No text field focused." });
+      }
+
+      field.setSelectionRange(from, to);
+
+      if (
+        from !== to || text
+          ? !document.execCommand(text ? "insertText" : "delete", false, text)
+          : false
+      ) {
+        return send({ tag: "ReplaceTextErr", error: "Edit refused." });
+      }
+
+      field.setSelectionRange(start, end);
+
+      return send({ tag: "ReplaceTextOk" });
+    }
   }
 });

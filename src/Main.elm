@@ -9,6 +9,7 @@ import Html.Attributes exposing (attribute, class, disabled, height, href, id, r
 import Html.Events exposing (onClick, onInput, preventDefaultOn)
 import Html.Lazy
 import Http
+import Indent
 import InteropDefinitions as Interop
 import InteropPorts
 import Json.Decode as Decode
@@ -317,6 +318,7 @@ type Msg
     = Resized Int Int
     | CodeChanged String
     | RenderPressed
+    | TabPressed Indent.Edit
     | Ticked Float
     | MouseMoved Float Float
     | CamPressed
@@ -342,11 +344,21 @@ update msg model =
             ( { model | width = width, height = height }, Cmd.none )
 
         CodeChanged code ->
-            ( { model | code = code }, Cmd.none )
+            ( { model | code = code }
+            , case model.gpu of
+                Acquired { handle } ->
+                    compile handle code
+
+                _ ->
+                    Cmd.none
+            )
+
+        TabPressed change ->
+            ( model, InteropPorts.fromElm (Interop.ReplaceText change) )
 
         RenderPressed ->
-            case model.gpu of
-                Acquired { handle } ->
+            case ( model.gpu, applicable model ) of
+                ( Acquired { handle }, True ) ->
                     ( { model | rendered = model.code }, compile handle model.code )
 
                 _ ->
@@ -525,14 +537,26 @@ update msg model =
         GotInterop (Ok (Interop.CompileShaderOk { pipeline, code })) ->
             case model.gpu of
                 Acquired acquired ->
-                    settle { model | gpu = Acquired { acquired | pipeline = Just pipeline, uniforms = Uniform.parse code, bindings = Uniform.bindings code, error = Nothing } }
+                    let
+                        checked =
+                            if code == model.code then
+                                { acquired | error = Nothing }
+
+                            else
+                                acquired
+                    in
+                    if code == model.rendered then
+                        settle { model | gpu = Acquired { checked | pipeline = Just pipeline, uniforms = Uniform.parse code, bindings = Uniform.bindings code } }
+
+                    else
+                        ( { model | gpu = Acquired checked }, Cmd.none )
 
                 _ ->
                     ( model, Cmd.none )
 
-        GotInterop (Ok (Interop.CompileShaderErr { error })) ->
-            case model.gpu of
-                Acquired acquired ->
+        GotInterop (Ok (Interop.CompileShaderErr { code, error })) ->
+            case ( model.gpu, code == model.code ) of
+                ( Acquired acquired, True ) ->
                     ( { model | gpu = Acquired { acquired | error = Just error } }, Cmd.none )
 
                 _ ->
@@ -657,6 +681,12 @@ update msg model =
                 _ ->
                     ( model, Cmd.none )
 
+        GotInterop (Ok Interop.ReplaceTextOk) ->
+            ( model, Cmd.none )
+
+        GotInterop (Ok (Interop.ReplaceTextErr _)) ->
+            ( model, Cmd.none )
+
         GotInterop (Err _) ->
             ( model, Cmd.none )
 
@@ -720,6 +750,16 @@ preference =
 level : Maybe String -> Codex.Model -> Maybe String
 level current picked =
     List.head (List.filter (\effort -> Just effort == current) picked.efforts ++ List.filterMap identity [ picked.effort ] ++ picked.efforts)
+
+
+applicable : Model -> Bool
+applicable model =
+    case model.gpu of
+        Acquired { error } ->
+            error == Nothing && model.code /= model.rendered
+
+        _ ->
+            False
 
 
 next : Maybe String -> List { id : String, label : String } -> Maybe String
@@ -805,7 +845,7 @@ view model =
                     , spellcheck False
                     , value model.code
                     , onInput CodeChanged
-                    , preventDefaultOn "keydown" renderKey
+                    , preventDefaultOn "keydown" keydown
                     ]
                     []
                 ]
@@ -830,7 +870,7 @@ view model =
                 , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
                 , button
                     (Button.toAttributes (Button.new |> Button.ghost |> Button.extraSmall)
-                        ++ [ class "rounded-sm! px-1.5! text-sm! font-normal!", type_ "button", title "Render", disabled (model.code == model.rendered), onClick RenderPressed ]
+                        ++ [ class "rounded-sm! px-1.5! text-sm! font-normal!", type_ "button", title "Render", disabled (not (applicable model)), onClick RenderPressed ]
                     )
                     [ text "⌘↵" ]
                 , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
@@ -994,20 +1034,28 @@ toggle on off name pressed used input =
         ]
 
 
-{-| Cmd + Enter. Any other key fails the decoder, so it is left alone.
+{-| Cmd + Enter renders, Tab and Shift + Tab indent. Any other key fails the decoder, so it is left alone.
 -}
-renderKey : Decode.Decoder ( Msg, Bool )
-renderKey =
+keydown : Decode.Decoder ( Msg, Bool )
+keydown =
     Decode.map2 Tuple.pair
         (Decode.field "metaKey" Decode.bool)
         (Decode.field "key" Decode.string)
         |> Decode.andThen
             (\pressed ->
-                if pressed == ( True, "Enter" ) then
-                    Decode.succeed ( RenderPressed, True )
+                case pressed of
+                    ( True, "Enter" ) ->
+                        Decode.succeed ( RenderPressed, True )
 
-                else
-                    Decode.fail "not cmd + enter"
+                    ( False, "Tab" ) ->
+                        Decode.map4 (\back content start end -> ( TabPressed (Indent.tab back { value = content, start = start, end = end }), True ))
+                            (Decode.field "shiftKey" Decode.bool)
+                            (Decode.at [ "target", "value" ] Decode.string)
+                            (Decode.at [ "target", "selectionStart" ] Decode.int)
+                            (Decode.at [ "target", "selectionEnd" ] Decode.int)
+
+                    _ ->
+                        Decode.fail "not a shortcut"
             )
 
 

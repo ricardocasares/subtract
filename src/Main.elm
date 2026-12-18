@@ -1,11 +1,12 @@
 module Main exposing (Model, Msg, main)
 
+import Assist
 import Browser
 import Browser.Dom
 import Browser.Events
 import Codex
 import Html exposing (Html, button, canvas, div, footer, pre, span, text, textarea)
-import Html.Attributes exposing (attribute, class, disabled, height, href, id, rel, spellcheck, target, title, type_, value, width)
+import Html.Attributes exposing (attribute, class, classList, disabled, height, href, id, rel, spellcheck, target, title, type_, value, width)
 import Html.Events exposing (custom, onClick, onInput)
 import Html.Lazy
 import Http
@@ -43,6 +44,7 @@ type alias Model =
     { code : String
     , rendered : String
     , option : Bool
+    , hidden : Bool
     , width : Int
     , height : Int
     , time : Float
@@ -51,6 +53,7 @@ type alias Model =
     , mic : Input
     , gpu : Gpu
     , openai : OpenAi
+    , assist : Assist
     , preference : Preference
     }
 
@@ -64,6 +67,13 @@ type OpenAi
     | Fetching Codex.Session
     | SignedIn Chosen
     | Refused String
+
+
+type Assist
+    = Resting
+    | Asking String
+    | Proposed { base : String, plan : Assist.Plan }
+    | Declined String
 
 
 type alias Preference =
@@ -110,6 +120,7 @@ init _ =
     ( { code = shader
       , rendered = shader
       , option = False
+      , hidden = False
       , width = 0
       , height = 0
       , time = 0
@@ -118,6 +129,7 @@ init _ =
       , mic = { stream = Closed, device = Nothing, devices = [] }
       , gpu = Acquiring
       , openai = SignedOut
+      , assist = Resting
       , preference = { model = Nothing, effort = Nothing, fast = False }
       }
     , Cmd.batch
@@ -158,6 +170,7 @@ fn orbit(angle: f32, radius: f32) -> vec2f {
     return radius * vec2f(cos(angle), sin(angle));
 }
 
+// a ray of light hits the current prisma we have and the light decomposes when leaving it, the ray hits it from different angles every 3 seconds
 fn circle(point: vec2f, center: vec2f, level: f32) -> f32 {
     return step(length(point - center), 0.15 + 0.3 * level);
 }
@@ -170,21 +183,116 @@ fn brightness(pixel: vec2f) -> f32 {
     return dot(color, vec3f(0.299, 0.587, 0.114));
 }
 
-@fragment
-fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
-    let person = smoothstep(0.35, 0.45, brightness(position.xy));
-    let cell = floor(position.xy / 12) * 12 + 6;
-
-    let point = (position.xy - vec2f(u.mouse)) / u.resolution.y;
-    let spread = 0.09 + 0.5 * u.volume;
+fn scene(pixel: vec2f) -> vec3f {
+    let person = smoothstep(0.35, 0.45, brightness(pixel));
+    let point = (pixel - vec2f(u.mouse)) / u.resolution.y;
+    let spread = 0.405 + 2.25 * u.volume;
     let c = circle(point, orbit(u.time, spread), u.bands.x);
     let m = circle(point, orbit(u.time + 2.0944, spread), u.bands.y);
     let y = circle(point, orbit(u.time + 4.1888, spread), u.bands.z);
 
     let ink = mix(vec3f(1), vec3f(0, 1, 1), c) * mix(vec3f(1), vec3f(1, 0, 1), m) * mix(vec3f(1), vec3f(1, 1, 0), y);
     let paper = max(person, max(c, max(m, y)));
-    let dots = person * step(length(position.xy - cell), 6 * sqrt(abs(paper - brightness(cell))));
-    return vec4f(ink * abs(paper - dots), 1);
+    let cell = floor(pixel / 12) * 12 + 6;
+    let dots = person * step(length(pixel - cell), 6 * sqrt(abs(paper - brightness(cell))));
+    return ink * abs(paper - dots);
+}
+
+@fragment
+fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    let mouse = vec2f(u.mouse);
+    let point = (position.xy - mouse) / u.resolution.y;
+    let radius = 0.56 + 0.04 * u.volume;
+    if (dot(point, point) > 0.81) {
+        return vec4f(scene(position.xy), 1);
+    }
+
+    // Rotate the triangular cross section and its extrusion in 3D.
+    let angle = (mouse / u.resolution - 0.5) * 6.283185 + vec2f(0.42, -0.28);
+    let s = sin(angle);
+    let c = cos(angle);
+    let x = vec3f(c.x, 0, -s.x);
+    let y = vec3f(s.x * s.y, c.y, c.x * s.y);
+    let z = vec3f(s.x * c.y, -s.y, c.x * c.y);
+    let planes = array<vec4f, 5>(
+        vec4f(y, 0.5 * radius),
+        vec4f(0.8660254 * x - 0.5 * y, 0.5 * radius),
+        vec4f(-0.8660254 * x - 0.5 * y, 0.5 * radius),
+        vec4f(z, 0.62 * radius),
+        vec4f(-z, 0.62 * radius)
+    );
+
+    // Clip the camera ray against the five glass faces.
+    var front = -1e6;
+    var back = 1e6;
+    var normal = vec3f(0, 0, -1);
+    var rear = vec3f(0, 0, 1);
+    for (var i = 0; i < 5; i++) {
+        let face = planes[i];
+        let dz = select(max(face.z, 0.00001), min(face.z, -0.00001), face.z < 0);
+        let depth = (face.w - dot(face.xy, point)) / dz;
+        if (dz < 0) {
+            if (depth > front) {
+                front = depth;
+                normal = face.xyz;
+            }
+        } else if (depth < back) {
+            back = depth;
+            rear = face.xyz;
+        }
+    }
+
+    let slope = length(normal.xy * rear.z - rear.xy * normal.z);
+    let gap = (front - back) * max(abs(normal.z * rear.z), 0.00001) / max(slope, 0.0001);
+    let glow = vec3f(0.35, 0.78, 1.0) * (0.65 + 0.55 * u.volume);
+    if (front >= back) {
+        let halo = 0.32 * exp(-22 * gap) + 0.7 * exp(-125 * gap);
+        return vec4f(scene(position.xy) + glow * halo, 1);
+    }
+
+    // Snell's law at the entry face, then trace to the actual exit face.
+    let incident = vec3f(0, 0, 1);
+    let entry = vec3f(point, front);
+    let inside = refract(incident, normal, 1.0 / 1.52);
+    var travel = 2.0;
+    var exitNormal = rear;
+    var edge = 1.0;
+    for (var i = 0; i < 5; i++) {
+        let face = planes[i];
+        let distance = max(face.w - dot(face.xyz, entry), 0.0);
+        let direction = dot(face.xyz, inside);
+        if (direction > 0.0001) {
+            let t = distance / direction;
+            if (t < travel) {
+                travel = t;
+                exitNormal = face.xyz;
+            }
+        }
+        if (dot(face.xyz, normal) < 0.999) {
+            edge = min(edge, distance);
+        }
+    }
+
+    let transmitted = refract(inside, -exitNormal, 1.52);
+    let internal = dot(transmitted, transmitted) < 0.01;
+    let outgoing = select(transmitted, reflect(inside, exitNormal), internal);
+    let offset = inside.xy * travel + outgoing.xy * 0.16;
+    let pixel = position.xy + offset * u.resolution.y;
+    let dispersion = offset * (0.018 * u.resolution.y);
+    let glass = vec3f(scene(pixel - dispersion).r, scene(pixel).g, scene(pixel + dispersion).b);
+
+    // Fresnel reflections, luminous bevels and a soft studio highlight.
+    let reflected = reflect(incident, normal);
+    let fresnel = 0.04 + 0.96 * pow(1.0 - abs(normal.z), 5.0);
+    let light = normalize(vec3f(-0.55, -0.7, -0.8));
+    let shine = pow(max(dot(reflected, light), 0.0), 24.0);
+    let rim = exp(-180 * edge) + 0.36 * exp(-32 * edge);
+    let tint = exp(-travel * vec3f(0.24, 0.09, 0.035));
+    let reflection = vec3f(0.62, 0.86, 1.0) * (0.5 - 0.35 * reflected.y);
+    var color = mix(glass * tint, reflection, fresnel);
+    color += glow * (rim + 0.07 + select(0.0, 0.16, internal));
+    color += vec3f(1.0, 0.96, 0.88) * shine * 0.85;
+    return vec4f(color, 1);
 }
 """
 
@@ -321,12 +429,19 @@ type Msg
     | CodeChanged String
     | RenderPressed
     | TabPressed Indent.Edit
+    | AskPressed { prompt : Maybe String, code : String }
+    | CancelPressed
+    | GotPatches (Result String (List Assist.Patch))
+    | ApplyPressed
+    | DiscardPressed
     | Ticked Float
     | MouseMoved Float Float
     | CamPressed
     | MicPressed
     | OptionChanged Bool
     | KeyRepeated
+    | HidePressed
+    | EditorFocused (Result Browser.Dom.Error ())
     | CyclePressed Interop.Kind
     | OpenAiPressed
     | CodePressed
@@ -349,7 +464,16 @@ update msg model =
             ( { model | width = width, height = height }, Cmd.none )
 
         CodeChanged code ->
-            ( { model | code = code }
+            ( { model
+                | code = code
+                , assist =
+                    case model.assist of
+                        Declined _ ->
+                            Resting
+
+                        kept ->
+                            kept
+              }
             , case model.gpu of
                 Acquired { handle } ->
                     compile handle code
@@ -358,8 +482,75 @@ update msg model =
                     Cmd.none
             )
 
-        TabPressed change ->
-            ( model, InteropPorts.fromElm (Interop.ReplaceText change) )
+        TabPressed { from, to, text, start, end } ->
+            ( model, InteropPorts.fromElm (Interop.ReplaceText { id = "editor", from = from, to = to, text = text, start = start, end = end }) )
+
+        CancelPressed ->
+            ( { model | assist = Resting }, Http.cancel "openai" )
+
+        AskPressed asked ->
+            case ( model.assist, asked.prompt, model.openai ) of
+                ( Asking _, _, _ ) ->
+                    update CancelPressed model
+
+                ( _, Nothing, _ ) ->
+                    ( model, Cmd.none )
+
+                ( _, Just prompt, SignedIn chosen ) ->
+                    ( { model | assist = Asking asked.code }
+                    , ask GotPatches
+                        (Assist.ask
+                            { session = chosen.session
+                            , model = chosen.model.slug
+                            , effort = chosen.effort
+                            , fast = chosen.fast && chosen.model.fast
+                            , prompt = prompt
+                            , code = asked.code
+                            }
+                        )
+                    )
+
+                _ ->
+                    ( { model | assist = Declined "Sign in to Open AI first." }, Cmd.none )
+
+        GotPatches result ->
+            case model.assist of
+                Asking base ->
+                    case Result.andThen (\patches -> Assist.plan patches base) result of
+                        Ok plan ->
+                            ( { model | assist = Proposed { base = base, plan = plan } }, Cmd.none )
+
+                        Err error ->
+                            ( { model | assist = Declined error }, Cmd.none )
+
+                _ ->
+                    ( model, Cmd.none )
+
+        ApplyPressed ->
+            case model.assist of
+                Proposed { base, plan } ->
+                    if base == model.code then
+                        ( { model | assist = Resting }
+                        , InteropPorts.fromElm
+                            (Interop.ReplaceText
+                                { id = "editor"
+                                , from = plan.from
+                                , to = plan.to
+                                , text = plan.text
+                                , start = plan.from + String.length plan.text
+                                , end = plan.from + String.length plan.text
+                                }
+                            )
+                        )
+
+                    else
+                        ( model, Cmd.none )
+
+                _ ->
+                    ( model, Cmd.none )
+
+        DiscardPressed ->
+            ( { model | assist = Resting }, Cmd.none )
 
         RenderPressed ->
             case ( model.gpu, applicable model ) of
@@ -453,6 +644,18 @@ update msg model =
         KeyRepeated ->
             ( model, Cmd.none )
 
+        HidePressed ->
+            ( { model | hidden = not model.hidden }
+            , if model.hidden then
+                Task.attempt EditorFocused (Browser.Dom.focus "editor")
+
+              else
+                Cmd.none
+            )
+
+        EditorFocused _ ->
+            ( model, Cmd.none )
+
         CyclePressed kind ->
             case ( model.option, kind ) of
                 ( True, Interop.Cam ) ->
@@ -465,7 +668,7 @@ update msg model =
                     ( model, Cmd.none )
 
         OpenAiPressed ->
-            ( { model | openai = Requesting }, ask GotCode Codex.askCode )
+            ( { model | openai = Requesting, assist = Resting }, ask GotCode Codex.askCode )
 
         GotCode (Ok code) ->
             ( { model | openai = Linking code }, Cmd.none )
@@ -722,7 +925,7 @@ ask toMsg request =
         , body = Http.stringBody request.mime request.body
         , expect = Http.expectStringResponse toMsg request.expect
         , timeout = Nothing
-        , tracker = Nothing
+        , tracker = Just "openai"
         }
 
 
@@ -841,7 +1044,7 @@ subscriptions model =
     Sub.batch
         [ Sub.map GotInterop InteropPorts.toElm
         , Browser.Events.onResize Resized
-        , Browser.Events.onKeyDown (Decode.oneOf [ rightOption True, cycle ])
+        , Browser.Events.onKeyDown (Decode.oneOf [ rightOption True, cycle, hide ])
         , Browser.Events.onKeyUp (rightOption False)
         , Browser.Events.onMouseMove (Decode.map2 MouseMoved (Decode.field "clientX" Decode.float) (Decode.field "clientY" Decode.float))
         , case model.gpu of
@@ -861,17 +1064,18 @@ view : Model -> Html Msg
 view model =
     div [ class "dark fixed inset-0 flex flex-col bg-black font-mono text-white" ]
         [ canvas [ id "canvas", width model.width, height model.height, class "absolute inset-0 size-full" ] []
-        , div [ class "relative flex-1 overflow-auto bg-black/40" ]
+        , div [ class "relative flex-1 overflow-auto bg-black/40", classList [ ( "invisible", model.hidden ) ] ]
             [ div [ class "grid min-h-full grid-cols-1 text-sm break-words" ]
                 [ Html.Lazy.lazy highlight model.code
                 , textarea
                     [ class "col-start-1 row-start-1 resize-none overflow-hidden p-4 text-transparent caret-[#7aa2f7]/70 outline-none [caret-shape:block] selection:bg-[#515c7e]/50"
+                    , id "editor"
                     , spellcheck False
                     , value model.code
                     , onInput CodeChanged
                     , custom "keydown"
                         (Decode.oneOf
-                            [ Decode.map (\msg -> { message = msg, stopPropagation = True, preventDefault = True }) cycle
+                            [ Decode.map (\msg -> { message = msg, stopPropagation = True, preventDefault = True }) (Decode.oneOf [ cycle, hide ])
                             , Decode.map (\( msg, prevent ) -> { message = msg, stopPropagation = False, preventDefault = prevent }) keydown
                             ]
                         )
@@ -882,6 +1086,12 @@ view model =
         , case status model of
             Broken message ->
                 div [ class "pointer-events-none absolute top-4 right-4 max-w-md text-sm whitespace-pre-wrap text-red-400 [paint-order:stroke_fill] [-webkit-text-stroke:3px_black]" ] [ text message ]
+
+            _ ->
+                text ""
+        , case model.assist of
+            Proposed { base, plan } ->
+                review (base == model.code) plan
 
             _ ->
                 text ""
@@ -902,7 +1112,7 @@ view model =
                 , toggle Phosphor.microphone Phosphor.microphoneSlash "microphone" MicPressed (usage model.gpu).mic model.mic
                 ]
             , div [ class "flex shrink-0 items-center gap-0.5" ]
-                [ provider model.openai
+                [ provider model.assist model.openai
                 , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
                 , button
                     (Button.toAttributes (Button.new |> Button.ghost |> Button.extraSmall)
@@ -946,8 +1156,54 @@ highlight code =
         )
 
 
-provider : OpenAi -> Html Msg
-provider openai =
+review : Bool -> Assist.Plan -> Html Msg
+review current plan =
+    div [ class "absolute right-2 bottom-9 flex max-h-[60%] w-xl max-w-[calc(100%-1rem)] flex-col rounded-lg border bg-black font-sans text-sm text-foreground/80 shadow-lg" ]
+        [ div [ class "flex items-center justify-between gap-2 border-b py-1.5 ps-3 pe-1.5" ]
+            [ span []
+                [ text
+                    (case plan.changes of
+                        [ _ ] ->
+                            "1 change"
+
+                        changes ->
+                            String.fromInt (List.length changes) ++ " changes"
+                    )
+                , if current then
+                    text ""
+
+                  else
+                    span [ class "ps-2 text-red-400" ] [ text "The code changed since asking." ]
+                ]
+            , div [ class "flex items-center gap-1" ]
+                [ Button.new |> Button.text "Discard" |> Button.ghost |> Button.small |> Button.toHtml [ onClick DiscardPressed ]
+                , Button.new |> Button.text "Apply" |> Button.small |> Button.toHtml [ disabled (not current), onClick ApplyPressed ]
+                ]
+            ]
+        , div [ class "overflow-auto font-mono text-xs" ]
+            (List.map
+                (\{ line, before, after } ->
+                    div [ class "flex flex-col gap-1 border-b px-3 py-2 last:border-b-0" ]
+                        [ span [ class "font-sans text-muted-foreground" ] [ text ("Line " ++ String.fromInt line) ]
+                        , if String.isEmpty before then
+                            text ""
+
+                          else
+                            pre [ class "rounded-sm bg-red-500/15 px-2 py-1 whitespace-pre-wrap text-red-300" ] [ text before ]
+                        , if String.isEmpty after then
+                            text ""
+
+                          else
+                            pre [ class "rounded-sm bg-green-500/15 px-2 py-1 whitespace-pre-wrap text-green-300" ] [ text after ]
+                        ]
+                )
+                plan.changes
+            )
+        ]
+
+
+provider : Assist -> OpenAi -> Html Msg
+provider assist openai =
     let
         logo =
             Phosphor.openAiLogo Phosphor.Regular |> Phosphor.withClass "size-4" |> Phosphor.toHtml []
@@ -958,68 +1214,76 @@ provider openai =
         busy words =
             plain words |> Button.startIcon (Spinner.view [ class "size-3.5!" ]) |> Button.toHtml [ class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!", disabled True ]
     in
-    case openai of
-        SignedOut ->
-            plain "Open AI" |> Button.startIcon logo |> Button.toHtml [ class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!", onClick OpenAiPressed ]
+    case ( assist, openai ) of
+        ( Asking _, SignedIn _ ) ->
+            plain "Generating"
+                |> Button.startIcon (Spinner.view [ class "size-3.5!" ])
+                |> Button.toHtml [ class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!", title "Cancel", onClick CancelPressed ]
 
-        Refused error ->
-            plain "Open AI" |> Button.startIcon logo |> Button.destructive |> Button.toHtml [ class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!", onClick OpenAiPressed, title error ]
+        _ ->
+            case openai of
+                SignedOut ->
+                    plain "Open AI" |> Button.startIcon logo |> Button.toHtml [ class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!", onClick OpenAiPressed ]
 
-        Requesting ->
-            busy "Open AI"
+                Refused error ->
+                    plain "Open AI" |> Button.startIcon logo |> Button.destructive |> Button.toHtml [ class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!", onClick OpenAiPressed, title error ]
 
-        Linking code ->
-            plain code.user |> Button.startIcon logo |> Button.toAnchor [ class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!", href Codex.verification, target "_blank", rel "noreferrer", onClick CodePressed ]
+                Requesting ->
+                    busy "Open AI"
 
-        Authenticating { code, copied } ->
-            if copied then
-                busy "Authenticating"
+                Linking code ->
+                    plain code.user |> Button.startIcon logo |> Button.toAnchor [ class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!", href Codex.verification, target "_blank", rel "noreferrer", onClick CodePressed ]
 
-            else
-                busy ("Authenticating " ++ code.user)
+                Authenticating { code, copied } ->
+                    if copied then
+                        busy "Authenticating"
 
-        Exchanging ->
-            busy "Authenticating"
+                    else
+                        busy ("Authenticating " ++ code.user)
 
-        Fetching _ ->
-            busy "Fetching models"
+                Exchanging ->
+                    busy "Authenticating"
 
-        SignedIn { models, model, effort, fast } ->
-            DropdownMenu.new
-                |> DropdownMenu.id "openai"
-                |> DropdownMenu.trigger (class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!" :: (Button.new |> Button.ghost |> Button.extraSmall |> Button.toAttributes)) [ logo, text model.name ]
-                |> DropdownMenu.content
-                    (List.concat
-                        [ [ DropdownMenu.group
-                                (DropdownMenu.label [ text "Model" ]
-                                    :: List.map (\option -> DropdownMenu.radioItem (option == model) [ onClick (ModelPicked option) ] [ text option.name ]) models
-                                )
-                          , DropdownMenu.separator
-                          ]
-                        , if List.isEmpty model.efforts then
-                            []
+                Fetching _ ->
+                    busy "Fetching models"
 
-                          else
-                            [ DropdownMenu.submenu
-                                [ span [ class "flex-1" ] [ text "Thinking effort" ]
-                                , span [ class "ps-4 text-xs text-muted-foreground capitalize" ] [ text (Maybe.withDefault "" effort) ]
+                SignedIn { models, model, effort, fast } ->
+                    DropdownMenu.new
+                        |> DropdownMenu.id "openai"
+                        |> DropdownMenu.trigger (class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!" :: (Button.new |> Button.ghost |> Button.extraSmall |> Button.toAttributes))
+                            [ logo, text model.name ]
+                        |> DropdownMenu.content
+                            (List.concat
+                                [ [ DropdownMenu.group
+                                        (DropdownMenu.label [ text "Model" ]
+                                            :: List.map (\option -> DropdownMenu.radioItem (option == model) [ onClick (ModelPicked option) ] [ text option.name ]) models
+                                        )
+                                  , DropdownMenu.separator
+                                  ]
+                                , if List.isEmpty model.efforts then
+                                    []
+
+                                  else
+                                    [ DropdownMenu.submenu
+                                        [ span [ class "flex-1" ] [ text "Thinking effort" ]
+                                        , span [ class "ps-4 text-xs text-muted-foreground capitalize" ] [ text (Maybe.withDefault "" effort) ]
+                                        ]
+                                        (List.map (\option -> DropdownMenu.radioItem (Just option == effort) [ onClick (EffortPicked option) ] [ span [ class "capitalize" ] [ text option ] ]) model.efforts)
+                                    ]
+                                , [ if model.fast then
+                                        DropdownMenu.checkboxItem fast [ onClick FastPressed ] [ text "Fast mode" ]
+
+                                    else
+                                        DropdownMenu.checkboxItem False [] [ text "Fast mode" ] |> DropdownMenu.disabled
+                                  , DropdownMenu.separator
+                                  , DropdownMenu.item [ onClick LogoutPressed ] [ Phosphor.signOut Phosphor.Regular |> Phosphor.toHtml [], text "Logout" ]
+                                        |> DropdownMenu.destructive
+                                  ]
                                 ]
-                                (List.map (\option -> DropdownMenu.radioItem (Just option == effort) [ onClick (EffortPicked option) ] [ span [ class "capitalize" ] [ text option ] ]) model.efforts)
-                            ]
-                        , [ if model.fast then
-                                DropdownMenu.checkboxItem fast [ onClick FastPressed ] [ text "Fast mode" ]
-
-                            else
-                                DropdownMenu.checkboxItem False [] [ text "Fast mode" ] |> DropdownMenu.disabled
-                          , DropdownMenu.separator
-                          , DropdownMenu.item [ onClick LogoutPressed ] [ Phosphor.signOut Phosphor.Regular |> Phosphor.toHtml [], text "Logout" ]
-                                |> DropdownMenu.destructive
-                          ]
-                        ]
-                    )
-                |> DropdownMenu.top
-                |> DropdownMenu.alignEnd
-                |> DropdownMenu.toHtml [ class "bg-black!" ]
+                            )
+                        |> DropdownMenu.top
+                        |> DropdownMenu.alignEnd
+                        |> DropdownMenu.toHtml [ class "bg-black!" ]
 
 
 toggle : Phosphor.Icon -> Phosphor.Icon -> String -> Msg -> Bool -> Input -> Html Msg
@@ -1064,7 +1328,7 @@ toggle on off name pressed used input =
         ]
 
 
-{-| Cmd + Enter renders, Tab and Shift + Tab indent. Any other key fails the decoder, so it is left alone.
+{-| Cmd + Enter renders, Option + Enter on a comment asks Open AI, Tab and Shift + Tab indent. Any other key fails the decoder, so it is left alone.
 -}
 keydown : Decode.Decoder ( Msg, Bool )
 keydown =
@@ -1076,6 +1340,20 @@ keydown =
                 case pressed of
                     ( True, "Enter" ) ->
                         Decode.succeed ( RenderPressed, True )
+
+                    ( False, "Enter" ) ->
+                        Decode.map3 (\alt content caret -> ( alt, AskPressed { prompt = Assist.comment caret content, code = content } ))
+                            (Decode.field "altKey" Decode.bool)
+                            (Decode.at [ "target", "value" ] Decode.string)
+                            (Decode.at [ "target", "selectionStart" ] Decode.int)
+                            |> Decode.andThen
+                                (\( alt, msg ) ->
+                                    if alt then
+                                        Decode.succeed ( msg, True )
+
+                                    else
+                                        Decode.fail "not option + enter"
+                                )
 
                     ( False, "Tab" ) ->
                         Decode.map4 (\back content start end -> ( TabPressed (Indent.tab back { value = content, start = start, end = end }), True ))
@@ -1128,6 +1406,26 @@ cycle =
             )
 
 
+hide : Decode.Decoder Msg
+hide =
+    Decode.map3 (\meta repeat code -> ( meta, repeat, code ))
+        (Decode.field "metaKey" Decode.bool)
+        (Decode.field "repeat" Decode.bool)
+        (Decode.field "code" Decode.string)
+        |> Decode.andThen
+            (\pressed ->
+                case pressed of
+                    ( True, False, "KeyE" ) ->
+                        Decode.succeed HidePressed
+
+                    ( True, True, "KeyE" ) ->
+                        Decode.succeed KeyRepeated
+
+                    _ ->
+                        Decode.fail "not a shortcut"
+            )
+
+
 type Status
     = Ready
     | Busy String
@@ -1136,6 +1434,22 @@ type Status
 
 status : Model -> Status
 status model =
+    case ( model.assist, health model ) of
+        ( Declined message, _ ) ->
+            Broken ("openai: " ++ message)
+
+        ( Asking _, Ready ) ->
+            Busy "asking openai…"
+
+        ( Asking _, Busy other ) ->
+            Busy ("asking openai…, " ++ other)
+
+        ( _, other ) ->
+            other
+
+
+health : Model -> Status
+health model =
     case model.gpu of
         Acquiring ->
             Busy "acquiring gpu…"

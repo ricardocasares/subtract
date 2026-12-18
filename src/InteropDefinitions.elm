@@ -34,7 +34,7 @@ type FromElm
     | ReadLocalStorage { key : String }
     | WriteLocalStorage { key : String, value : Maybe String }
     | Copy { text : String }
-    | ReplaceText { from : Int, to : Int, text : String, start : Int, end : Int }
+    | ReplaceText { id : String, from : Int, to : Int, text : String, start : Int, end : Int }
 
 
 type Kind
@@ -207,7 +207,8 @@ fromElm =
             )
         |> TsEncode.variantTagged "ReplaceText"
             (TsEncode.object
-                [ TsEncode.required "from" .from TsEncode.int
+                [ TsEncode.required "id" .id TsEncode.string
+                , TsEncode.required "from" .from TsEncode.int
                 , TsEncode.required "to" .to TsEncode.int
                 , TsEncode.required "text" .text TsEncode.string
                 , TsEncode.required "start" .start TsEncode.int

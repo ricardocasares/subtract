@@ -1,7 +1,7 @@
 module Codex exposing
     ( Request, Code, Grant, Session, Model
     , askCode, poll, exchange, models
-    , verification, encode, decode
+    , verification, encode, decode, expect
     )
 
 {-| Signing in to ChatGPT the way the Codex CLI does on a device without a
@@ -11,7 +11,7 @@ app polls until they have. Requests go through the dev server's proxy
 
 @docs Request, Code, Grant, Session, Model
 @docs askCode, poll, exchange, models
-@docs verification, encode, decode
+@docs verification, encode, decode, expect
 
 -}
 
@@ -262,10 +262,17 @@ decode stored =
 {-| The body of a 2xx, else what OpenAI said went wrong.
 -}
 expectJson : Decode.Decoder a -> Http.Response String -> Result String a
-expectJson decoder response =
+expectJson decoder =
+    expect (Decode.decodeString decoder >> Result.mapError (\error -> "unexpected answer: " ++ Decode.errorToString error))
+
+
+{-| What `read` makes of the body of a 2xx, else what OpenAI said went wrong.
+-}
+expect : (String -> Result String a) -> Http.Response String -> Result String a
+expect read response =
     case response of
         Http.GoodStatus_ _ body ->
-            Decode.decodeString decoder body |> Result.mapError (\error -> "unexpected answer: " ++ Decode.errorToString error)
+            read body
 
         Http.BadStatus_ { statusCode } body ->
             Err

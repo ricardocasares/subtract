@@ -356,13 +356,14 @@ subscribe(async (msg) => {
       }
 
     case "ReplaceText": {
-      const { from, to, text, start, end } = msg.data;
-      const field = document.activeElement;
+      const { id, from, to, text, start, end } = msg.data;
+      const field = document.getElementById(id);
 
       if (!(field instanceof HTMLTextAreaElement)) {
-        return send({ tag: "ReplaceTextErr", error: "No text field focused." });
+        return send({ tag: "ReplaceTextErr", error: "No text field." });
       }
 
+      field.focus();
       field.setSelectionRange(from, to);
 
       if (

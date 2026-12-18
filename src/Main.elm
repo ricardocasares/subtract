@@ -3,12 +3,13 @@ module Main exposing (Model, Msg, main)
 import Browser
 import Browser.Dom
 import Browser.Events
-import Html exposing (Html, canvas, div, footer, span, text, textarea)
-import Html.Attributes exposing (class, height, id, spellcheck, value, width)
-import Html.Events exposing (onInput, preventDefaultOn)
+import Html exposing (Html, button, canvas, div, footer, span, text, textarea)
+import Html.Attributes exposing (class, height, id, spellcheck, title, type_, value, width)
+import Html.Events exposing (onClick, onInput, preventDefaultOn)
 import InteropDefinitions as Interop
 import InteropPorts
 import Json.Decode as Decode
+import Phosphor
 import Task
 import Uniform
 
@@ -33,8 +34,24 @@ type alias Model =
     , height : Int
     , time : Float
     , mouse : { x : Float, y : Float }
+    , cam : Input
+    , mic : Input
     , gpu : Gpu
     }
+
+
+type alias Input =
+    { stream : Stream
+    , device : Maybe String
+    , devices : List { id : String, label : String }
+    }
+
+
+type Stream
+    = Closed
+    | Opening
+    | Open Decode.Value
+    | Failed String
 
 
 {-| `handle` and `pipeline` are WebGPU objects, opaque to Elm. A shader that fails to compile
@@ -43,7 +60,7 @@ leaves the last good `pipeline` on screen and sets `error`.
 type Gpu
     = Acquiring
     | Unavailable String
-    | Acquired { handle : Decode.Value, pipeline : Maybe Decode.Value, uniforms : List Uniform.Uniform, error : Maybe String }
+    | Acquired { handle : Decode.Value, pipeline : Maybe Decode.Value, uniforms : List Uniform.Uniform, bindings : List Uniform.Binding, error : Maybe String }
 
 
 init : Decode.Value -> ( Model, Cmd Msg )
@@ -53,6 +70,8 @@ init _ =
       , height = 0
       , time = 0
       , mouse = { x = 0, y = 0 }
+      , cam = { stream = Closed, device = Nothing, devices = [] }
+      , mic = { stream = Closed, device = Nothing, devices = [] }
       , gpu = Acquiring
       }
     , Cmd.batch
@@ -68,9 +87,13 @@ shader =
     resolution: vec2f, // @resolution
     time: f32,         // @time
     mouse: vec2u,      // @mouse
+    volume: f32,       // @volume
+    bands: vec3f,      // @bands
 }
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
+@group(0) @binding(1) var cam: texture_external; // @cam
+@group(0) @binding(2) var bilinear: sampler;     // @sampler
 
 @vertex
 fn vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
@@ -78,26 +101,162 @@ fn vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
     return vec4f(corner * 2 - 1, 0, 1);
 }
 
-fn circle(point: vec2f, angle: f32) -> f32 {
-  let center = 0.12 * vec2f(cos(angle), sin(angle));
-  return step(length(point - center), 0.2);
+fn orbit(angle: f32, radius: f32) -> vec2f {
+    return radius * vec2f(cos(angle), sin(angle));
+}
+
+fn circle(point: vec2f, center: vec2f, level: f32) -> f32 {
+    return step(length(point - center), 0.15 + 0.3 * level);
+}
+
+fn brightness(pixel: vec2f) -> f32 {
+    let size = vec2f(textureDimensions(cam));
+    let scale = max(u.resolution.x / size.x, u.resolution.y / size.y);
+    let uv = (pixel - 0.5 * u.resolution) / (size * scale) + 0.5;
+    let color = 1 - textureSampleBaseClampToEdge(cam, bilinear, vec2f(1 - uv.x, uv.y)).rgb;
+    return dot(color, vec3f(0.299, 0.587, 0.114));
 }
 
 @fragment
 fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
-  let point = (position.xy - vec2f(u.mouse)) / u.resolution.y;
-  let c = circle(point, u.time);
-  let m = circle(point, u.time + 2.0944);
-  let y = circle(point, u.time + 4.1888);
-  let ink = mix(vec3f(1), vec3f(0, 1, 1), c) * mix(vec3f(1), vec3f(1, 0, 1), m) * mix(vec3f(1), vec3f(1, 1, 0), y);
-  return vec4f(ink * max(c, max(m, y)), 1);
+    let person = smoothstep(0.35, 0.45, brightness(position.xy));
+    let cell = floor(position.xy / 12) * 12 + 6;
+    let dots = step(length(position.xy - cell), 6 * sqrt(1 - brightness(cell)));
+
+    let point = (position.xy - vec2f(u.mouse)) / u.resolution.y;
+    let spread = 0.09 + 0.5 * u.volume;
+    let c = circle(point, orbit(u.time, spread), u.bands.x);
+    let m = circle(point, orbit(u.time + 2.0944, spread), u.bands.y);
+    let y = circle(point, orbit(u.time + 4.1888, spread), u.bands.z);
+
+    let ink = mix(vec3f(1), vec3f(0, 1, 1), c) * mix(vec3f(1), vec3f(1, 0, 1), m) * mix(vec3f(1), vec3f(1, 1, 0), y) * (1 - 0.75 * person * dots);
+    let paper = max(person, max(c, max(m, y)));
+    return vec4f(ink * paper, 1);
 }
 """
+
+
+type Action
+    = Keep
+    | Acquire String
+    | Release Decode.Value
+
+
+sync : Bool -> Input -> ( Input, Action )
+sync used input =
+    case ( used, input.device, input.stream ) of
+        ( False, _, Open value ) ->
+            ( { input | stream = Closed }, Release value )
+
+        ( False, _, _ ) ->
+            ( { input | stream = Closed }, Keep )
+
+        ( True, Just device, Closed ) ->
+            ( { input | stream = Opening }, Acquire device )
+
+        ( True, Just device, Failed _ ) ->
+            ( { input | stream = Opening }, Acquire device )
+
+        _ ->
+            ( input, Keep )
+
+
+settle : Model -> ( Model, Cmd Msg )
+settle model =
+    let
+        used =
+            usage model.gpu
+
+        ( cam, camAction ) =
+            sync used.cam model.cam
+
+        ( mic, micAction ) =
+            sync used.mic model.mic
+    in
+    ( { model | cam = cam, mic = mic }, Cmd.batch [ camCmd camAction, micCmd micAction ] )
+
+
+usage : Gpu -> { cam : Bool, mic : Bool }
+usage gpu =
+    case gpu of
+        Acquired { uniforms, bindings } ->
+            { cam = List.any (\{ resource } -> resource == Uniform.Cam) bindings
+            , mic = List.any (\{ source } -> source == Uniform.Volume || source == Uniform.Bands) uniforms
+            }
+
+        _ ->
+            { cam = False, mic = False }
+
+
+camCmd : Action -> Cmd Msg
+camCmd action =
+    case action of
+        Keep ->
+            Cmd.none
+
+        Acquire device ->
+            InteropPorts.fromElm (Interop.AcquireCam { device = device })
+
+        Release cam ->
+            InteropPorts.fromElm (Interop.ReleaseCam { cam = cam })
+
+
+micCmd : Action -> Cmd Msg
+micCmd action =
+    case action of
+        Keep ->
+            Cmd.none
+
+        Acquire device ->
+            InteropPorts.fromElm (Interop.AcquireMic { device = device })
+
+        Release mic ->
+            InteropPorts.fromElm (Interop.ReleaseMic { mic = mic })
 
 
 acquire : Cmd Msg
 acquire =
     InteropPorts.fromElm (Interop.AcquireGpu { canvas = "canvas" })
+
+
+compile : Decode.Value -> String -> Cmd Msg
+compile gpu code =
+    let
+        bindings =
+            Uniform.bindings code
+    in
+    InteropPorts.fromElm
+        (Interop.CompileShader
+            { gpu = gpu
+            , code = code
+            , cams =
+                List.filterMap
+                    (\{ binding, resource } ->
+                        case resource of
+                            Uniform.Cam ->
+                                Just binding
+
+                            Uniform.Sampler ->
+                                Nothing
+                    )
+                    bindings
+            , samplers = samplers bindings
+            }
+        )
+
+
+samplers : List Uniform.Binding -> List Int
+samplers bindings =
+    List.filterMap
+        (\{ binding, resource } ->
+            case resource of
+                Uniform.Sampler ->
+                    Just binding
+
+                Uniform.Cam ->
+                    Nothing
+        )
+        bindings
 
 
 
@@ -110,6 +269,8 @@ type Msg
     | RenderPressed
     | Ticked Float
     | MouseMoved Float Float
+    | CamPressed
+    | MicPressed
     | GotInterop (Result Decode.Error Interop.ToElm)
 
 
@@ -125,7 +286,7 @@ update msg model =
         RenderPressed ->
             case model.gpu of
                 Acquired { handle } ->
-                    ( model, InteropPorts.fromElm (Interop.CompileShader { gpu = handle, code = model.code }) )
+                    ( model, compile handle model.code )
 
                 _ ->
                     ( model, Cmd.none )
@@ -137,35 +298,60 @@ update msg model =
             in
             ( { model | time = time }
             , case model.gpu of
-                Acquired { handle, pipeline, uniforms } ->
+                Acquired { handle, pipeline, uniforms, bindings } ->
                     case pipeline of
                         Just compiled ->
-                            InteropPorts.fromElm
-                                (Interop.Draw
-                                    { gpu = handle
-                                    , pipeline = compiled
-                                    , uniforms =
-                                        List.map
-                                            (\{ offset, scalar, count, source } ->
-                                                { offset = offset
-                                                , scalar = scalar
-                                                , values =
-                                                    List.take count
+                            let
+                                cams =
+                                    List.filterMap
+                                        (\{ binding, resource } ->
+                                            case resource of
+                                                Uniform.Cam ->
+                                                    case model.cam.stream of
+                                                        Open cam ->
+                                                            Just { binding = binding, cam = cam }
+
+                                                        _ ->
+                                                            Nothing
+
+                                                Uniform.Sampler ->
+                                                    Nothing
+                                        )
+                                        bindings
+                            in
+                            if List.length cams + List.length (samplers bindings) == List.length bindings then
+                                InteropPorts.fromElm
+                                    (Interop.Draw
+                                        { gpu = handle
+                                        , pipeline = compiled
+                                        , uniforms =
+                                            List.filterMap
+                                                (\{ offset, scalar, count, source } ->
+                                                    Maybe.map (\values -> { offset = offset, scalar = scalar, values = List.take count values })
                                                         (case source of
                                                             Uniform.Mouse ->
-                                                                [ model.mouse.x, model.mouse.y ]
+                                                                Just [ model.mouse.x, model.mouse.y ]
 
                                                             Uniform.Resolution ->
-                                                                [ toFloat model.width, toFloat model.height ]
+                                                                Just [ toFloat model.width, toFloat model.height ]
 
                                                             Uniform.Time ->
-                                                                [ time ]
+                                                                Just [ time ]
+
+                                                            _ ->
+                                                                Nothing
                                                         )
-                                                }
-                                            )
-                                            uniforms
-                                    }
-                                )
+                                                )
+                                                uniforms
+                                        , volumes = audio Uniform.Volume 1 model.mic uniforms
+                                        , bands = audio Uniform.Bands 3 model.mic uniforms
+                                        , cams = cams
+                                        , samplers = samplers bindings
+                                        }
+                                    )
+
+                            else
+                                Cmd.none
 
                         Nothing ->
                             Cmd.none
@@ -177,9 +363,15 @@ update msg model =
         MouseMoved x y ->
             ( { model | mouse = { x = x, y = y } }, Cmd.none )
 
+        CamPressed ->
+            ( model, InteropPorts.fromElm (Interop.ListDevices { kind = Interop.Cam }) )
+
+        MicPressed ->
+            ( model, InteropPorts.fromElm (Interop.ListDevices { kind = Interop.Mic }) )
+
         GotInterop (Ok (Interop.AcquireGpuOk { gpu })) ->
-            ( { model | gpu = Acquired { handle = gpu, pipeline = Nothing, uniforms = [], error = Nothing } }
-            , InteropPorts.fromElm (Interop.CompileShader { gpu = gpu, code = model.code })
+            ( { model | gpu = Acquired { handle = gpu, pipeline = Nothing, uniforms = [], bindings = [], error = Nothing } }
+            , compile gpu model.code
             )
 
         GotInterop (Ok (Interop.AcquireGpuErr { error })) ->
@@ -188,7 +380,7 @@ update msg model =
         GotInterop (Ok (Interop.CompileShaderOk { pipeline, code })) ->
             case model.gpu of
                 Acquired acquired ->
-                    ( { model | gpu = Acquired { acquired | pipeline = Just pipeline, uniforms = Uniform.parse code, error = Nothing } }, Cmd.none )
+                    settle { model | gpu = Acquired { acquired | pipeline = Just pipeline, uniforms = Uniform.parse code, bindings = Uniform.bindings code, error = Nothing } }
 
                 _ ->
                     ( model, Cmd.none )
@@ -205,8 +397,134 @@ update msg model =
         GotInterop (Ok (Interop.GpuLost _)) ->
             ( { model | gpu = Acquiring }, acquire )
 
+        GotInterop (Ok (Interop.ListDevicesOk { kind, devices })) ->
+            case kind of
+                Interop.Cam ->
+                    let
+                        ( closed, action ) =
+                            sync False model.cam
+
+                        ( settled, cmd ) =
+                            settle { model | cam = { closed | device = next closed.device devices, devices = devices } }
+                    in
+                    ( settled, Cmd.batch [ camCmd action, cmd ] )
+
+                Interop.Mic ->
+                    let
+                        ( closed, action ) =
+                            sync False model.mic
+
+                        ( settled, cmd ) =
+                            settle { model | mic = { closed | device = next closed.device devices, devices = devices } }
+                    in
+                    ( settled, Cmd.batch [ micCmd action, cmd ] )
+
+        GotInterop (Ok (Interop.ListDevicesErr { kind, error })) ->
+            case kind of
+                Interop.Cam ->
+                    ( { model | cam = fail error model.cam }, Cmd.none )
+
+                Interop.Mic ->
+                    ( { model | mic = fail error model.mic }, Cmd.none )
+
+        GotInterop (Ok (Interop.AcquireCamOk { device, cam })) ->
+            let
+                input =
+                    model.cam
+            in
+            case ( input.stream, input.device == Just device ) of
+                ( Opening, True ) ->
+                    ( { model | cam = { input | stream = Open cam } }, Cmd.none )
+
+                _ ->
+                    ( model, camCmd (Release cam) )
+
+        GotInterop (Ok (Interop.AcquireCamErr { device, error })) ->
+            let
+                input =
+                    model.cam
+            in
+            case ( input.stream, input.device == Just device ) of
+                ( Opening, True ) ->
+                    ( { model | cam = { input | stream = Failed error } }, Cmd.none )
+
+                _ ->
+                    ( model, Cmd.none )
+
+        GotInterop (Ok (Interop.AcquireMicOk { device, mic })) ->
+            let
+                input =
+                    model.mic
+            in
+            case ( input.stream, input.device == Just device ) of
+                ( Opening, True ) ->
+                    ( { model | mic = { input | stream = Open mic } }, Cmd.none )
+
+                _ ->
+                    ( model, micCmd (Release mic) )
+
+        GotInterop (Ok (Interop.AcquireMicErr { device, error })) ->
+            let
+                input =
+                    model.mic
+            in
+            case ( input.stream, input.device == Just device ) of
+                ( Opening, True ) ->
+                    ( { model | mic = { input | stream = Failed error } }, Cmd.none )
+
+                _ ->
+                    ( model, Cmd.none )
+
         GotInterop (Err _) ->
             ( model, Cmd.none )
+
+
+next : Maybe String -> List { id : String, label : String } -> Maybe String
+next current devices =
+    case ( current, devices ) of
+        ( _, [] ) ->
+            Nothing
+
+        ( Nothing, first :: _ ) ->
+            Just first.id
+
+        ( Just id, first :: rest ) ->
+            if first.id == id then
+                Maybe.map .id (List.head rest)
+
+            else
+                next current rest
+
+
+fail : String -> Input -> Input
+fail error input =
+    case input.stream of
+        Open _ ->
+            input
+
+        Opening ->
+            input
+
+        _ ->
+            { input | stream = Failed error }
+
+
+audio : Uniform.Source -> Int -> Input -> List Uniform.Uniform -> List { offset : Int, mic : Decode.Value }
+audio wanted size input uniforms =
+    case input.stream of
+        Open mic ->
+            List.filterMap
+                (\{ offset, count, source } ->
+                    if source == wanted && count >= size then
+                        Just { offset = offset, mic = mic }
+
+                    else
+                        Nothing
+                )
+                uniforms
+
+        _ ->
+            []
 
 
 
@@ -244,10 +562,70 @@ view model =
             , preventDefaultOn "keydown" renderKey
             ]
             []
-        , footer [ class "relative flex justify-between gap-4 bg-black/80 px-4 py-1 text-xs" ]
-            [ status model.gpu
-            , span [ class "shrink-0 text-white/60" ] [ text "⌘↵ render" ]
+        , case status model of
+            Broken message ->
+                div [ class "pointer-events-none absolute top-4 right-4 max-w-md rounded-md border border-red-400/40 bg-black/80 p-3 text-xs whitespace-pre-wrap text-red-400" ] [ text message ]
+
+            _ ->
+                text ""
+        , footer [ class "relative flex h-8 shrink-0 items-center justify-between gap-4 bg-black/80 px-4 text-sm" ]
+            [ case status model of
+                Ready ->
+                    span [ class "size-2.5 rounded-full bg-green-400", title "ok" ] []
+
+                Busy message ->
+                    span [ class "size-2.5 rounded-full bg-yellow-400", title message ] []
+
+                Broken message ->
+                    span [ class "size-2.5 rounded-full bg-red-400", title message ] []
+            , div [ class "flex shrink-0 items-center gap-4 text-white/60" ]
+                [ toggle Phosphor.webcam Phosphor.webcamSlash "camera" CamPressed (usage model.gpu).cam model.cam
+                , toggle Phosphor.microphone Phosphor.microphoneSlash "microphone" MicPressed (usage model.gpu).mic model.mic
+                , span [] [ text "⌘↵ render" ]
+                ]
             ]
+        ]
+
+
+toggle : Phosphor.Icon -> Phosphor.Icon -> String -> Msg -> Bool -> Input -> Html Msg
+toggle on off name pressed used input =
+    let
+        chosen =
+            List.indexedMap Tuple.pair input.devices
+                |> List.filter (\( _, device ) -> Just device.id == input.device)
+                |> List.head
+    in
+    button
+        [ type_ "button"
+        , class "flex items-center gap-1.5 tabular-nums outline-none"
+        , class
+            (case ( used, input.stream ) of
+                ( True, Closed ) ->
+                    "animate-pulse text-yellow-400"
+
+                ( _, Open _ ) ->
+                    "text-green-400"
+
+                ( _, Failed _ ) ->
+                    "text-red-400"
+
+                _ ->
+                    "hover:text-white"
+            )
+        , title (Maybe.withDefault ("no " ++ name) (Maybe.map (Tuple.second >> .label) chosen))
+        , onClick pressed
+        ]
+        [ (case chosen of
+            Just _ ->
+                on
+
+            Nothing ->
+                off
+          )
+            Phosphor.Regular
+            |> Phosphor.withClass "size-4"
+            |> Phosphor.toHtml []
+        , text (String.fromInt (Maybe.withDefault 0 (Maybe.map (Tuple.first >> (+) 1) chosen)))
         ]
 
 
@@ -268,22 +646,62 @@ renderKey =
             )
 
 
-status : Gpu -> Html msg
-status gpu =
-    case gpu of
+type Status
+    = Ready
+    | Busy String
+    | Broken String
+
+
+status : Model -> Status
+status model =
+    case model.gpu of
         Acquiring ->
-            span [] [ text "acquiring gpu…" ]
+            Busy "acquiring gpu…"
 
         Unavailable error ->
-            span [ class "text-red-400" ] [ text ("webgpu unavailable: " ++ error) ]
+            Broken ("webgpu unavailable: " ++ error)
 
         Acquired { pipeline, error } ->
             case ( error, pipeline ) of
                 ( Just message, _ ) ->
-                    span [ class "whitespace-pre-wrap text-red-400" ] [ text message ]
+                    Broken message
 
                 ( Nothing, Nothing ) ->
-                    span [] [ text "compiling…" ]
+                    Busy "compiling…"
 
                 ( Nothing, Just _ ) ->
-                    span [ class "text-green-400" ] [ text "ok" ]
+                    case ( model.cam.stream, model.mic.stream ) of
+                        ( Failed message, _ ) ->
+                            Broken ("cam: " ++ message)
+
+                        ( _, Failed message ) ->
+                            Broken ("mic: " ++ message)
+
+                        _ ->
+                            let
+                                used =
+                                    usage model.gpu
+                            in
+                            case List.filterMap identity [ pending "camera" used.cam model.cam.stream, pending "microphone" used.mic model.mic.stream ] of
+                                [] ->
+                                    Ready
+
+                                hints ->
+                                    Busy (String.join ", " hints)
+
+
+pending : String -> Bool -> Stream -> Maybe String
+pending name used stream =
+    case stream of
+        Opening ->
+            Just ("opening " ++ name ++ "…")
+
+        Closed ->
+            if used then
+                Just ("pick a " ++ name)
+
+            else
+                Nothing
+
+        _ ->
+            Nothing

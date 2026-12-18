@@ -21,9 +21,9 @@ export interface ElmApp {
   };
 }
 
-export type FromElm = { data : { gpu : JsonValue; pipeline : JsonValue; uniforms : { offset : number; scalar : "U32" | "I32" | "F32"; values : number[] }[] }; tag : "Draw" } | { data : { code : string; gpu : JsonValue }; tag : "CompileShader" } | { data : { canvas : string }; tag : "AcquireGpu" };
+export type FromElm = { data : { mic : JsonValue }; tag : "ReleaseMic" } | { data : { device : string }; tag : "AcquireMic" } | { data : { cam : JsonValue }; tag : "ReleaseCam" } | { data : { device : string }; tag : "AcquireCam" } | { data : { kind : "Mic" | "Cam" }; tag : "ListDevices" } | { data : { bands : { mic : JsonValue; offset : number }[]; cams : { binding : number; cam : JsonValue }[]; gpu : JsonValue; pipeline : JsonValue; samplers : number[]; uniforms : { offset : number; scalar : "U32" | "I32" | "F32"; values : number[] }[]; volumes : { mic : JsonValue; offset : number }[] }; tag : "Draw" } | { data : { cams : number[]; code : string; gpu : JsonValue; samplers : number[] }; tag : "CompileShader" } | { data : { canvas : string }; tag : "AcquireGpu" };
 
-export type ToElm = { gpu : JsonValue; tag : "AcquireGpuOk" } | { error : string; tag : "AcquireGpuErr" } | { code : string; pipeline : JsonValue; tag : "CompileShaderOk" } | { error : string; tag : "CompileShaderErr" } | { error : string; tag : "GpuLost" };
+export type ToElm = { gpu : JsonValue; tag : "AcquireGpuOk" } | { error : string; tag : "AcquireGpuErr" } | { code : string; pipeline : JsonValue; tag : "CompileShaderOk" } | { error : string; tag : "CompileShaderErr" } | { error : string; tag : "GpuLost" } | { devices : { id : string; label : string }[]; kind : "Cam" | "Mic"; tag : "ListDevicesOk" } | { error : string; kind : "Cam" | "Mic"; tag : "ListDevicesErr" } | { cam : JsonValue; device : string; tag : "AcquireCamOk" } | { device : string; error : string; tag : "AcquireCamErr" } | { device : string; mic : JsonValue; tag : "AcquireMicOk" } | { device : string; error : string; tag : "AcquireMicErr" };
 
 export type Flags = null;
 

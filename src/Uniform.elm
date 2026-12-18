@@ -1,4 +1,4 @@
-module Uniform exposing (Scalar(..), Source(..), Uniform, parse)
+module Uniform exposing (Binding, Resource(..), Scalar(..), Source(..), Uniform, bindings, parse)
 
 
 type alias Uniform =
@@ -19,6 +19,52 @@ type Source
     = Mouse
     | Resolution
     | Time
+    | Volume
+    | Bands
+
+
+type alias Binding =
+    { binding : Int
+    , resource : Resource
+    }
+
+
+type Resource
+    = Cam
+    | Sampler
+
+
+bindings : String -> List Binding
+bindings code =
+    List.filterMap
+        (\text ->
+            case String.split "//" text of
+                [] ->
+                    Nothing
+
+                declaration :: comment ->
+                    Maybe.map2 Binding
+                        (String.split "@binding(" declaration
+                            |> List.drop 1
+                            |> List.head
+                            |> Maybe.andThen (String.split ")" >> List.head)
+                            |> Maybe.andThen (String.trim >> String.toInt)
+                        )
+                        (List.head (List.filterMap resource (String.words (String.concat comment))))
+        )
+        (String.lines code)
+
+
+resource : String -> Maybe Resource
+resource word =
+    if word == "@sampler" then
+        Just Sampler
+
+    else if word == "@cam" then
+        Just Cam
+
+    else
+        Nothing
 
 
 parse : String -> List Uniform
@@ -127,6 +173,12 @@ source word =
 
         "@time" ->
             Just Time
+
+        "@volume" ->
+            Just Volume
+
+        "@bands" ->
+            Just Bands
 
         _ ->
             Nothing

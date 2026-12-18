@@ -4,9 +4,14 @@ type Gpu = {
   device: GPUDevice;
   context: GPUCanvasContext;
   format: GPUTextureFormat;
-  layout: GPUPipelineLayout;
   buffer: GPUBuffer;
-  group: GPUBindGroup;
+  sampler: GPUSampler;
+};
+
+type Mic = {
+  stream: MediaStream;
+  context: AudioContext;
+  analyser: AnalyserNode;
 };
 
 //-- INIT
@@ -53,16 +58,6 @@ subscribe(async (msg) => {
 
         context.configure({ device, format });
 
-        const entries = device.createBindGroupLayout({
-          entries: [
-            {
-              binding: 0,
-              visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-              buffer: {},
-            },
-          ],
-        });
-
         const buffer = device.createBuffer({
           size: 256,
           usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
@@ -72,11 +67,10 @@ subscribe(async (msg) => {
           device,
           context,
           format,
-          layout: device.createPipelineLayout({ bindGroupLayouts: [entries] }),
           buffer,
-          group: device.createBindGroup({
-            layout: entries,
-            entries: [{ binding: 0, resource: { buffer } }],
+          sampler: device.createSampler({
+            magFilter: "linear",
+            minFilter: "linear",
           }),
         };
 
@@ -90,13 +84,32 @@ subscribe(async (msg) => {
       }
 
     case "CompileShader": {
-      const { device, format, layout } = msg.data.gpu as unknown as Gpu;
+      const { device, format } = msg.data.gpu as unknown as Gpu;
 
       device.pushErrorScope("validation");
 
+      const entries = device.createBindGroupLayout({
+        entries: [
+          {
+            binding: 0,
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            buffer: {},
+          },
+          ...msg.data.cams.map((binding) => ({
+            binding,
+            visibility: GPUShaderStage.FRAGMENT,
+            externalTexture: {},
+          })),
+          ...msg.data.samplers.map((binding) => ({
+            binding,
+            visibility: GPUShaderStage.FRAGMENT,
+            sampler: {},
+          })),
+        ],
+      });
       const module = device.createShaderModule({ code: msg.data.code });
       const pipeline = device.createRenderPipeline({
-        layout,
+        layout: device.createPipelineLayout({ bindGroupLayouts: [entries] }),
         vertex: { module },
         fragment: { module, targets: [{ format }] },
       });
@@ -115,7 +128,9 @@ subscribe(async (msg) => {
     }
 
     case "Draw": {
-      const { device, context, buffer, group } = msg.data.gpu as unknown as Gpu;
+      const { device, context, buffer, sampler } = msg.data
+        .gpu as unknown as Gpu;
+      const pipeline = msg.data.pipeline as unknown as GPURenderPipeline;
       const data = new DataView(new ArrayBuffer(buffer.size));
 
       for (const { offset, scalar, values } of msg.data.uniforms) {
@@ -131,6 +146,41 @@ subscribe(async (msg) => {
         });
       }
 
+      for (const { offset, mic } of msg.data.volumes) {
+        const { analyser } = mic as unknown as Mic;
+        const wave = new Uint8Array(analyser.fftSize);
+
+        analyser.getByteTimeDomainData(wave);
+        data.setFloat32(
+          offset,
+          Math.sqrt(
+            wave.reduce((sum, sample) => sum + ((sample - 128) / 128) ** 2, 0) /
+              wave.length,
+          ),
+          true,
+        );
+      }
+
+      for (const { offset, mic } of msg.data.bands) {
+        const { analyser, context } = mic as unknown as Mic;
+        const bins = new Uint8Array(analyser.frequencyBinCount);
+        const edges = [0, 250, 4000, 16000].map((hertz) =>
+          Math.round((hertz / (context.sampleRate / 2)) * bins.length),
+        );
+
+        analyser.getByteFrequencyData(bins);
+
+        for (let band = 0; band < 3; band++) {
+          const slice = bins.subarray(edges[band], edges[band + 1]);
+
+          data.setFloat32(
+            offset + band * 4,
+            slice.reduce((sum, bin) => sum + bin, 0) / slice.length / 255,
+            true,
+          );
+        }
+      }
+
       device.queue.writeBuffer(buffer, 0, data);
 
       const encoder = device.createCommandEncoder();
@@ -144,12 +194,125 @@ subscribe(async (msg) => {
         ],
       });
 
-      pass.setPipeline(msg.data.pipeline as unknown as GPURenderPipeline);
-      pass.setBindGroup(0, group);
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(
+        0,
+        device.createBindGroup({
+          layout: pipeline.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: { buffer } },
+            ...msg.data.cams.map(({ binding, cam }) => ({
+              binding,
+              resource: device.importExternalTexture({
+                source: cam as unknown as HTMLVideoElement,
+              }),
+            })),
+            ...msg.data.samplers.map((binding) => ({
+              binding,
+              resource: sampler,
+            })),
+          ],
+        }),
+      );
       pass.draw(3);
       pass.end();
 
       return device.queue.submit([encoder.finish()]);
+    }
+
+    case "ListDevices": {
+      const { kind } = msg.data;
+      const input = kind === "Cam" ? "videoinput" : "audioinput";
+
+      try {
+        const named = (await navigator.mediaDevices.enumerateDevices()).some(
+          (device) => device.kind === input && device.label,
+        );
+
+        if (!named) {
+          const probe = await navigator.mediaDevices.getUserMedia(
+            kind === "Cam" ? { video: true } : { audio: true },
+          );
+
+          probe.getTracks().forEach((track) => track.stop());
+        }
+
+        return send({
+          tag: "ListDevicesOk",
+          kind,
+          devices: (await navigator.mediaDevices.enumerateDevices())
+            .filter((device) => device.kind === input && device.deviceId)
+            .map(({ deviceId, label }) => ({ id: deviceId, label })),
+        });
+      } catch (error) {
+        return send({ tag: "ListDevicesErr", kind, error: String(error) });
+      }
+    }
+
+    case "AcquireCam": {
+      const { device } = msg.data;
+
+      try {
+        const video = document.createElement("video");
+
+        video.muted = true;
+        video.playsInline = true;
+        video.srcObject = await navigator.mediaDevices.getUserMedia({
+          video: { deviceId: { exact: device } },
+        });
+
+        await video.play();
+
+        return send({
+          tag: "AcquireCamOk",
+          device,
+          cam: video as unknown as JsonValue,
+        });
+      } catch (error) {
+        return send({ tag: "AcquireCamErr", device, error: String(error) });
+      }
+    }
+
+    case "ReleaseCam": {
+      const { srcObject } = msg.data.cam as unknown as HTMLVideoElement;
+
+      if (srcObject instanceof MediaStream) {
+        srcObject.getTracks().forEach((track) => track.stop());
+      }
+
+      return;
+    }
+
+    case "AcquireMic": {
+      const { device } = msg.data;
+
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: { deviceId: { exact: device } },
+        });
+        const context = new AudioContext();
+        const analyser = context.createAnalyser();
+
+        context.createMediaStreamSource(stream).connect(analyser);
+
+        const mic: Mic = { stream, context, analyser };
+
+        return send({
+          tag: "AcquireMicOk",
+          device,
+          mic: mic as unknown as JsonValue,
+        });
+      } catch (error) {
+        return send({ tag: "AcquireMicErr", device, error: String(error) });
+      }
+    }
+
+    case "ReleaseMic": {
+      const { stream, context } = msg.data.mic as unknown as Mic;
+
+      stream.getTracks().forEach((track) => track.stop());
+
+      return void context.close();
     }
   }
 });

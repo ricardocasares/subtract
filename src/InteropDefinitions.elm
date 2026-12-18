@@ -1,4 +1,4 @@
-module InteropDefinitions exposing (Flags, FromElm(..), ToElm(..), interop)
+module InteropDefinitions exposing (Flags, FromElm(..), Kind(..), ToElm(..), interop)
 
 import Json.Decode
 import Json.Encode
@@ -24,8 +24,18 @@ them back, it never looks inside.
 -}
 type FromElm
     = AcquireGpu { canvas : String }
-    | CompileShader { gpu : Json.Decode.Value, code : String }
-    | Draw { gpu : Json.Decode.Value, pipeline : Json.Decode.Value, uniforms : List { offset : Int, scalar : Uniform.Scalar, values : List Float } }
+    | CompileShader { gpu : Json.Decode.Value, code : String, cams : List Int, samplers : List Int }
+    | Draw { gpu : Json.Decode.Value, pipeline : Json.Decode.Value, uniforms : List { offset : Int, scalar : Uniform.Scalar, values : List Float }, cams : List { binding : Int, cam : Json.Decode.Value }, samplers : List Int, volumes : List { offset : Int, mic : Json.Decode.Value }, bands : List { offset : Int, mic : Json.Decode.Value } }
+    | ListDevices { kind : Kind }
+    | AcquireCam { device : String }
+    | ReleaseCam { cam : Json.Decode.Value }
+    | AcquireMic { device : String }
+    | ReleaseMic { mic : Json.Decode.Value }
+
+
+type Kind
+    = Cam
+    | Mic
 
 
 type ToElm
@@ -34,6 +44,12 @@ type ToElm
     | CompileShaderOk { pipeline : Json.Decode.Value, code : String }
     | CompileShaderErr { error : String }
     | GpuLost { error : String }
+    | ListDevicesOk { kind : Kind, devices : List { id : String, label : String } }
+    | ListDevicesErr { kind : Kind, error : String }
+    | AcquireCamOk { device : String, cam : Json.Decode.Value }
+    | AcquireCamErr { device : String, error : String }
+    | AcquireMicOk { device : String, mic : Json.Decode.Value }
+    | AcquireMicErr { device : String, error : String }
 
 
 type alias Flags =
@@ -43,7 +59,7 @@ type alias Flags =
 fromElm : Encoder FromElm
 fromElm =
     TsEncode.union
-        (\acquireGpu compileShader draw value ->
+        (\acquireGpu compileShader draw listDevices acquireCam releaseCam acquireMic releaseMic value ->
             case value of
                 AcquireGpu data ->
                     acquireGpu data
@@ -53,6 +69,21 @@ fromElm =
 
                 Draw data ->
                     draw data
+
+                ListDevices data ->
+                    listDevices data
+
+                AcquireCam data ->
+                    acquireCam data
+
+                ReleaseCam data ->
+                    releaseCam data
+
+                AcquireMic data ->
+                    acquireMic data
+
+                ReleaseMic data ->
+                    releaseMic data
         )
         |> TsEncode.variantTagged "AcquireGpu"
             (TsEncode.object
@@ -63,6 +94,8 @@ fromElm =
             (TsEncode.object
                 [ TsEncode.required "gpu" .gpu TsEncode.value
                 , TsEncode.required "code" .code TsEncode.string
+                , TsEncode.required "cams" .cams (TsEncode.list TsEncode.int)
+                , TsEncode.required "samplers" .samplers (TsEncode.list TsEncode.int)
                 ]
             )
         |> TsEncode.variantTagged "Draw"
@@ -79,9 +112,68 @@ fromElm =
                             ]
                         )
                     )
+                , TsEncode.required "cams"
+                    .cams
+                    (TsEncode.list
+                        (TsEncode.object
+                            [ TsEncode.required "binding" .binding TsEncode.int
+                            , TsEncode.required "cam" .cam TsEncode.value
+                            ]
+                        )
+                    )
+                , TsEncode.required "samplers" .samplers (TsEncode.list TsEncode.int)
+                , TsEncode.required "volumes" .volumes (TsEncode.list audio)
+                , TsEncode.required "bands" .bands (TsEncode.list audio)
+                ]
+            )
+        |> TsEncode.variantTagged "ListDevices"
+            (TsEncode.object
+                [ TsEncode.required "kind"
+                    .kind
+                    (TsEncode.union
+                        (\cam mic value ->
+                            case value of
+                                Cam ->
+                                    cam
+
+                                Mic ->
+                                    mic
+                        )
+                        |> TsEncode.variantLiteral (Json.Encode.string "Cam")
+                        |> TsEncode.variantLiteral (Json.Encode.string "Mic")
+                        |> TsEncode.buildUnion
+                    )
+                ]
+            )
+        |> TsEncode.variantTagged "AcquireCam"
+            (TsEncode.object
+                [ TsEncode.required "device" .device TsEncode.string
+                ]
+            )
+        |> TsEncode.variantTagged "ReleaseCam"
+            (TsEncode.object
+                [ TsEncode.required "cam" .cam TsEncode.value
+                ]
+            )
+        |> TsEncode.variantTagged "AcquireMic"
+            (TsEncode.object
+                [ TsEncode.required "device" .device TsEncode.string
+                ]
+            )
+        |> TsEncode.variantTagged "ReleaseMic"
+            (TsEncode.object
+                [ TsEncode.required "mic" .mic TsEncode.value
                 ]
             )
         |> TsEncode.buildUnion
+
+
+audio : Encoder { offset : Int, mic : Json.Decode.Value }
+audio =
+    TsEncode.object
+        [ TsEncode.required "offset" .offset TsEncode.int
+        , TsEncode.required "mic" .mic TsEncode.value
+        ]
 
 
 scalar : Encoder Uniform.Scalar
@@ -112,7 +204,28 @@ toElm =
         , ( "CompileShaderOk", TsDecode.map2 (\pipeline code -> CompileShaderOk { pipeline = pipeline, code = code }) (TsDecode.field "pipeline" TsDecode.value) (TsDecode.field "code" TsDecode.string) )
         , ( "CompileShaderErr", TsDecode.map (\error -> CompileShaderErr { error = error }) (TsDecode.field "error" TsDecode.string) )
         , ( "GpuLost", TsDecode.map (\error -> GpuLost { error = error }) (TsDecode.field "error" TsDecode.string) )
+        , ( "ListDevicesOk", TsDecode.map2 (\found devices -> ListDevicesOk { kind = found, devices = devices }) (TsDecode.field "kind" kind) (TsDecode.field "devices" (TsDecode.list entry)) )
+        , ( "ListDevicesErr", TsDecode.map2 (\found error -> ListDevicesErr { kind = found, error = error }) (TsDecode.field "kind" kind) (TsDecode.field "error" TsDecode.string) )
+        , ( "AcquireCamOk", TsDecode.map2 (\device cam -> AcquireCamOk { device = device, cam = cam }) (TsDecode.field "device" TsDecode.string) (TsDecode.field "cam" TsDecode.value) )
+        , ( "AcquireCamErr", TsDecode.map2 (\device error -> AcquireCamErr { device = device, error = error }) (TsDecode.field "device" TsDecode.string) (TsDecode.field "error" TsDecode.string) )
+        , ( "AcquireMicOk", TsDecode.map2 (\device mic -> AcquireMicOk { device = device, mic = mic }) (TsDecode.field "device" TsDecode.string) (TsDecode.field "mic" TsDecode.value) )
+        , ( "AcquireMicErr", TsDecode.map2 (\device error -> AcquireMicErr { device = device, error = error }) (TsDecode.field "device" TsDecode.string) (TsDecode.field "error" TsDecode.string) )
         ]
+
+
+kind : Decoder Kind
+kind =
+    TsDecode.oneOf
+        [ TsDecode.literal Cam (Json.Encode.string "Cam")
+        , TsDecode.literal Mic (Json.Encode.string "Mic")
+        ]
+
+
+entry : Decoder { id : String, label : String }
+entry =
+    TsDecode.map2 (\id label -> { id = id, label = label })
+        (TsDecode.field "id" TsDecode.string)
+        (TsDecode.field "label" TsDecode.string)
 
 
 flags : Decoder Flags

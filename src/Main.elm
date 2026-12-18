@@ -6,7 +6,7 @@ import Browser.Events
 import Codex
 import Html exposing (Html, button, canvas, div, footer, pre, span, text, textarea)
 import Html.Attributes exposing (attribute, class, disabled, height, href, id, rel, spellcheck, target, title, type_, value, width)
-import Html.Events exposing (onClick, onInput, preventDefaultOn)
+import Html.Events exposing (custom, onClick, onInput)
 import Html.Lazy
 import Http
 import Indent
@@ -42,6 +42,7 @@ main =
 type alias Model =
     { code : String
     , rendered : String
+    , option : Bool
     , width : Int
     , height : Int
     , time : Float
@@ -108,6 +109,7 @@ init : Decode.Value -> ( Model, Cmd Msg )
 init _ =
     ( { code = shader
       , rendered = shader
+      , option = False
       , width = 0
       , height = 0
       , time = 0
@@ -323,6 +325,9 @@ type Msg
     | MouseMoved Float Float
     | CamPressed
     | MicPressed
+    | OptionChanged Bool
+    | KeyRepeated
+    | CyclePressed Interop.Kind
     | OpenAiPressed
     | CodePressed
     | GotCode (Result String Codex.Code)
@@ -441,6 +446,23 @@ update msg model =
 
         MicPressed ->
             ( model, InteropPorts.fromElm (Interop.ListDevices { kind = Interop.Mic }) )
+
+        OptionChanged held ->
+            ( { model | option = held }, Cmd.none )
+
+        KeyRepeated ->
+            ( model, Cmd.none )
+
+        CyclePressed kind ->
+            case ( model.option, kind ) of
+                ( True, Interop.Cam ) ->
+                    update CamPressed model
+
+                ( True, Interop.Mic ) ->
+                    update MicPressed model
+
+                ( False, _ ) ->
+                    ( model, Cmd.none )
 
         OpenAiPressed ->
             ( { model | openai = Requesting }, ask GotCode Codex.askCode )
@@ -819,6 +841,8 @@ subscriptions model =
     Sub.batch
         [ Sub.map GotInterop InteropPorts.toElm
         , Browser.Events.onResize Resized
+        , Browser.Events.onKeyDown (Decode.oneOf [ rightOption True, cycle ])
+        , Browser.Events.onKeyUp (rightOption False)
         , Browser.Events.onMouseMove (Decode.map2 MouseMoved (Decode.field "clientX" Decode.float) (Decode.field "clientY" Decode.float))
         , case model.gpu of
             Acquired _ ->
@@ -845,7 +869,12 @@ view model =
                     , spellcheck False
                     , value model.code
                     , onInput CodeChanged
-                    , preventDefaultOn "keydown" keydown
+                    , custom "keydown"
+                        (Decode.oneOf
+                            [ Decode.map (\msg -> { message = msg, stopPropagation = True, preventDefault = True }) cycle
+                            , Decode.map (\( msg, prevent ) -> { message = msg, stopPropagation = False, preventDefault = prevent }) keydown
+                            ]
+                        )
                     ]
                     []
                 ]
@@ -868,18 +897,18 @@ view model =
                     Broken message ->
                         span [ class "mx-1.5 size-2 rounded-full bg-red-400", title message ] []
                 , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
+                , toggle Phosphor.videoCamera Phosphor.videoCameraSlash "camera" CamPressed (usage model.gpu).cam model.cam
+                , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
+                , toggle Phosphor.microphone Phosphor.microphoneSlash "microphone" MicPressed (usage model.gpu).mic model.mic
+                ]
+            , div [ class "flex shrink-0 items-center gap-0.5" ]
+                [ provider model.openai
+                , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
                 , button
                     (Button.toAttributes (Button.new |> Button.ghost |> Button.extraSmall)
                         ++ [ class "rounded-sm! px-1.5! text-sm! font-normal!", type_ "button", title "Render", disabled (not (applicable model)), onClick RenderPressed ]
                     )
                     [ text "⌘↵" ]
-                , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
-                , provider model.openai
-                ]
-            , div [ class "flex shrink-0 items-center gap-0.5" ]
-                [ toggle Phosphor.webcam Phosphor.webcamSlash "camera" CamPressed (usage model.gpu).cam model.cam
-                , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
-                , toggle Phosphor.microphone Phosphor.microphoneSlash "microphone" MicPressed (usage model.gpu).mic model.mic
                 ]
             ]
         ]
@@ -989,6 +1018,7 @@ provider openai =
                         ]
                     )
                 |> DropdownMenu.top
+                |> DropdownMenu.alignEnd
                 |> DropdownMenu.toHtml [ class "bg-black!" ]
 
 
@@ -1053,6 +1083,45 @@ keydown =
                             (Decode.at [ "target", "value" ] Decode.string)
                             (Decode.at [ "target", "selectionStart" ] Decode.int)
                             (Decode.at [ "target", "selectionEnd" ] Decode.int)
+
+                    _ ->
+                        Decode.fail "not a shortcut"
+            )
+
+
+rightOption : Bool -> Decode.Decoder Msg
+rightOption held =
+    Decode.field "code" Decode.string
+        |> Decode.andThen
+            (\code ->
+                if code == "AltRight" then
+                    Decode.succeed (OptionChanged held)
+
+                else
+                    Decode.fail "not right option"
+            )
+
+
+cycle : Decode.Decoder Msg
+cycle =
+    Decode.map3 (\alt repeat code -> ( alt, repeat, code ))
+        (Decode.field "altKey" Decode.bool)
+        (Decode.field "repeat" Decode.bool)
+        (Decode.field "code" Decode.string)
+        |> Decode.andThen
+            (\pressed ->
+                case pressed of
+                    ( True, False, "KeyC" ) ->
+                        Decode.succeed (CyclePressed Interop.Cam)
+
+                    ( True, False, "KeyM" ) ->
+                        Decode.succeed (CyclePressed Interop.Mic)
+
+                    ( True, True, "KeyC" ) ->
+                        Decode.succeed KeyRepeated
+
+                    ( True, True, "KeyM" ) ->
+                        Decode.succeed KeyRepeated
 
                     _ ->
                         Decode.fail "not a shortcut"

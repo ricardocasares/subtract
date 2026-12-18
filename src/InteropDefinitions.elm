@@ -31,6 +31,9 @@ type FromElm
     | ReleaseCam { cam : Json.Decode.Value }
     | AcquireMic { device : String }
     | ReleaseMic { mic : Json.Decode.Value }
+    | ReadLocalStorage { key : String }
+    | WriteLocalStorage { key : String, value : Maybe String }
+    | Copy { text : String }
 
 
 type Kind
@@ -50,6 +53,12 @@ type ToElm
     | AcquireCamErr { device : String, error : String }
     | AcquireMicOk { device : String, mic : Json.Decode.Value }
     | AcquireMicErr { device : String, error : String }
+    | ReadLocalStorageOk { key : String, value : Maybe String }
+    | ReadLocalStorageErr { key : String, error : String }
+    | WriteLocalStorageOk { key : String }
+    | WriteLocalStorageErr { key : String, error : String }
+    | CopyOk
+    | CopyErr { error : String }
 
 
 type alias Flags =
@@ -59,7 +68,7 @@ type alias Flags =
 fromElm : Encoder FromElm
 fromElm =
     TsEncode.union
-        (\acquireGpu compileShader draw listDevices acquireCam releaseCam acquireMic releaseMic value ->
+        (\acquireGpu compileShader draw listDevices acquireCam releaseCam acquireMic releaseMic readLocalStorage writeLocalStorage copy value ->
             case value of
                 AcquireGpu data ->
                     acquireGpu data
@@ -84,6 +93,15 @@ fromElm =
 
                 ReleaseMic data ->
                     releaseMic data
+
+                ReadLocalStorage data ->
+                    readLocalStorage data
+
+                WriteLocalStorage data ->
+                    writeLocalStorage data
+
+                Copy data ->
+                    copy data
         )
         |> TsEncode.variantTagged "AcquireGpu"
             (TsEncode.object
@@ -165,6 +183,22 @@ fromElm =
                 [ TsEncode.required "mic" .mic TsEncode.value
                 ]
             )
+        |> TsEncode.variantTagged "ReadLocalStorage"
+            (TsEncode.object
+                [ TsEncode.required "key" .key TsEncode.string
+                ]
+            )
+        |> TsEncode.variantTagged "WriteLocalStorage"
+            (TsEncode.object
+                [ TsEncode.required "key" .key TsEncode.string
+                , TsEncode.required "value" .value (TsEncode.maybe TsEncode.string)
+                ]
+            )
+        |> TsEncode.variantTagged "Copy"
+            (TsEncode.object
+                [ TsEncode.required "text" .text TsEncode.string
+                ]
+            )
         |> TsEncode.buildUnion
 
 
@@ -210,6 +244,12 @@ toElm =
         , ( "AcquireCamErr", TsDecode.map2 (\device error -> AcquireCamErr { device = device, error = error }) (TsDecode.field "device" TsDecode.string) (TsDecode.field "error" TsDecode.string) )
         , ( "AcquireMicOk", TsDecode.map2 (\device mic -> AcquireMicOk { device = device, mic = mic }) (TsDecode.field "device" TsDecode.string) (TsDecode.field "mic" TsDecode.value) )
         , ( "AcquireMicErr", TsDecode.map2 (\device error -> AcquireMicErr { device = device, error = error }) (TsDecode.field "device" TsDecode.string) (TsDecode.field "error" TsDecode.string) )
+        , ( "ReadLocalStorageOk", TsDecode.map2 (\key value -> ReadLocalStorageOk { key = key, value = value }) (TsDecode.field "key" TsDecode.string) (TsDecode.field "value" (TsDecode.nullable TsDecode.string)) )
+        , ( "ReadLocalStorageErr", TsDecode.map2 (\key error -> ReadLocalStorageErr { key = key, error = error }) (TsDecode.field "key" TsDecode.string) (TsDecode.field "error" TsDecode.string) )
+        , ( "WriteLocalStorageOk", TsDecode.map (\key -> WriteLocalStorageOk { key = key }) (TsDecode.field "key" TsDecode.string) )
+        , ( "WriteLocalStorageErr", TsDecode.map2 (\key error -> WriteLocalStorageErr { key = key, error = error }) (TsDecode.field "key" TsDecode.string) (TsDecode.field "error" TsDecode.string) )
+        , ( "CopyOk", TsDecode.succeed CopyOk )
+        , ( "CopyErr", TsDecode.map (\error -> CopyErr { error = error }) (TsDecode.field "error" TsDecode.string) )
         ]
 
 

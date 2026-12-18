@@ -314,5 +314,41 @@ subscribe(async (msg) => {
 
       return void context.close();
     }
+
+    case "ReadLocalStorage": {
+      const { key } = msg.data;
+
+      try {
+        return send({
+          tag: "ReadLocalStorageOk",
+          key,
+          value: localStorage.getItem(key),
+        });
+      } catch (error) {
+        return send({ tag: "ReadLocalStorageErr", key, error: String(error) });
+      }
+    }
+
+    case "WriteLocalStorage": {
+      const { key, value } = msg.data;
+
+      try {
+        if (value === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, value);
+
+        return send({ tag: "WriteLocalStorageOk", key });
+      } catch (error) {
+        return send({ tag: "WriteLocalStorageErr", key, error: String(error) });
+      }
+    }
+
+    case "Copy":
+      try {
+        await navigator.clipboard.writeText(msg.data.text);
+
+        return send({ tag: "CopyOk" });
+      } catch (error) {
+        return send({ tag: "CopyErr", error: String(error) });
+      }
   }
 });

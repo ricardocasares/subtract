@@ -3,15 +3,22 @@ module Main exposing (Model, Msg, main)
 import Browser
 import Browser.Dom
 import Browser.Events
+import Codex
 import Html exposing (Html, button, canvas, div, footer, pre, span, text, textarea)
-import Html.Attributes exposing (attribute, class, height, id, spellcheck, title, type_, value, width)
+import Html.Attributes exposing (attribute, class, disabled, height, href, id, rel, spellcheck, target, title, type_, value, width)
 import Html.Events exposing (onClick, onInput, preventDefaultOn)
 import Html.Lazy
+import Http
 import InteropDefinitions as Interop
 import InteropPorts
 import Json.Decode as Decode
+import Json.Encode as Encode
 import Phosphor
+import Process
 import Task
+import UI.Button as Button
+import UI.DropdownMenu as DropdownMenu
+import UI.Spinner as Spinner
 import Uniform
 import Wgsl
 
@@ -39,6 +46,35 @@ type alias Model =
     , cam : Input
     , mic : Input
     , gpu : Gpu
+    , openai : OpenAi
+    , preference : Preference
+    }
+
+
+type OpenAi
+    = SignedOut
+    | Requesting
+    | Linking Codex.Code
+    | Authenticating { code : Codex.Code, polls : Int, copied : Bool }
+    | Exchanging
+    | Fetching Codex.Session
+    | SignedIn Chosen
+    | Refused String
+
+
+type alias Preference =
+    { model : Maybe String
+    , effort : Maybe String
+    , fast : Bool
+    }
+
+
+type alias Chosen =
+    { session : Codex.Session
+    , models : List Codex.Model
+    , model : Codex.Model
+    , effort : Maybe String
+    , fast : Bool
     }
 
 
@@ -75,12 +111,21 @@ init _ =
       , cam = { stream = Closed, device = Nothing, devices = [] }
       , mic = { stream = Closed, device = Nothing, devices = [] }
       , gpu = Acquiring
+      , openai = SignedOut
+      , preference = { model = Nothing, effort = Nothing, fast = False }
       }
     , Cmd.batch
         [ acquire
+        , InteropPorts.fromElm (Interop.ReadLocalStorage { key = keys.settings })
+        , InteropPorts.fromElm (Interop.ReadLocalStorage { key = keys.session })
         , Task.perform (\{ viewport } -> Resized (round viewport.width) (round viewport.height)) Browser.Dom.getViewport
         ]
     )
+
+
+keys : { settings : String, session : String }
+keys =
+    { settings = "openai.settings", session = "openai.session" }
 
 
 shader : String
@@ -273,6 +318,17 @@ type Msg
     | MouseMoved Float Float
     | CamPressed
     | MicPressed
+    | OpenAiPressed
+    | CodePressed
+    | GotCode (Result String Codex.Code)
+    | PollDue
+    | Polled (Result String (Maybe Codex.Grant))
+    | GotSession (Result String Codex.Session)
+    | GotModels (Result String (List Codex.Model))
+    | ModelPicked Codex.Model
+    | EffortPicked String
+    | FastPressed
+    | LogoutPressed
     | GotInterop (Result Decode.Error Interop.ToElm)
 
 
@@ -370,6 +426,90 @@ update msg model =
 
         MicPressed ->
             ( model, InteropPorts.fromElm (Interop.ListDevices { kind = Interop.Mic }) )
+
+        OpenAiPressed ->
+            ( { model | openai = Requesting }, ask GotCode Codex.askCode )
+
+        GotCode (Ok code) ->
+            ( { model | openai = Linking code }, Cmd.none )
+
+        CodePressed ->
+            case model.openai of
+                Linking code ->
+                    ( { model | openai = Authenticating { code = code, polls = ceiling (15 * 60 / code.interval), copied = True } }
+                    , Cmd.batch [ InteropPorts.fromElm (Interop.Copy { text = code.user }), wait code ]
+                    )
+
+                _ ->
+                    ( model, Cmd.none )
+
+        PollDue ->
+            case model.openai of
+                Authenticating { code } ->
+                    ( model, ask Polled (Codex.poll code) )
+
+                _ ->
+                    ( model, Cmd.none )
+
+        Polled (Ok Nothing) ->
+            case model.openai of
+                Authenticating ({ code, polls } as authenticating) ->
+                    if polls <= 1 then
+                        ( { model | openai = Refused "The code expired." }, Cmd.none )
+
+                    else
+                        ( { model | openai = Authenticating { authenticating | polls = polls - 1 } }, wait code )
+
+                _ ->
+                    ( model, Cmd.none )
+
+        Polled (Ok (Just grant)) ->
+            ( { model | openai = Exchanging }, ask GotSession (Codex.exchange grant) )
+
+        GotSession (Ok session) ->
+            ( { model | openai = Fetching session }
+            , Cmd.batch
+                [ InteropPorts.fromElm (Interop.WriteLocalStorage { key = keys.session, value = Just (Codex.encode session) })
+                , ask GotModels (Codex.models session)
+                ]
+            )
+
+        GotModels (Ok models) ->
+            case ( model.openai, List.filter (\{ slug } -> Just slug == model.preference.model) models ++ models ) of
+                ( Fetching session, chosen :: _ ) ->
+                    ( { model | openai = SignedIn { session = session, models = models, model = chosen, effort = level model.preference.effort chosen, fast = model.preference.fast } }, Cmd.none )
+
+                ( Fetching _, [] ) ->
+                    ( { model | openai = Refused "No models to pick." }, Cmd.none )
+
+                _ ->
+                    ( model, Cmd.none )
+
+        GotCode (Err error) ->
+            ( { model | openai = Refused error }, Cmd.none )
+
+        Polled (Err error) ->
+            ( { model | openai = Refused error }, Cmd.none )
+
+        GotSession (Err error) ->
+            ( { model | openai = Refused error }, Cmd.none )
+
+        GotModels (Err error) ->
+            ( { model | openai = Refused error }, Cmd.none )
+
+        ModelPicked picked ->
+            choose (\chosen -> { chosen | model = picked, effort = level chosen.effort picked }) model
+
+        EffortPicked picked ->
+            choose (\chosen -> { chosen | effort = Just picked }) model
+
+        FastPressed ->
+            choose (\chosen -> { chosen | fast = not chosen.fast }) model
+
+        LogoutPressed ->
+            ( { model | openai = SignedOut }
+            , InteropPorts.fromElm (Interop.WriteLocalStorage { key = keys.session, value = Nothing })
+            )
 
         GotInterop (Ok (Interop.AcquireGpuOk { gpu })) ->
             ( { model | gpu = Acquired { handle = gpu, pipeline = Nothing, uniforms = [], bindings = [], error = Nothing } }
@@ -477,8 +617,106 @@ update msg model =
                 _ ->
                     ( model, Cmd.none )
 
+        GotInterop (Ok (Interop.ReadLocalStorageOk stored)) ->
+            if stored.key == keys.settings then
+                case Maybe.map (Decode.decodeString preference) stored.value of
+                    Just (Ok decoded) ->
+                        ( { model | preference = decoded }, Cmd.none )
+
+                    _ ->
+                        ( model, Cmd.none )
+
+            else
+                case ( model.openai, Maybe.map Codex.decode stored.value ) of
+                    ( SignedOut, Just (Ok session) ) ->
+                        ( { model | openai = Fetching session }, ask GotModels (Codex.models session) )
+
+                    _ ->
+                        ( model, Cmd.none )
+
+        GotInterop (Ok (Interop.ReadLocalStorageErr _)) ->
+            ( model, Cmd.none )
+
+        GotInterop (Ok (Interop.WriteLocalStorageOk _)) ->
+            ( model, Cmd.none )
+
+        GotInterop (Ok (Interop.WriteLocalStorageErr _)) ->
+            ( model, Cmd.none )
+
+        GotInterop (Ok Interop.CopyOk) ->
+            ( model, Cmd.none )
+
+        GotInterop (Ok (Interop.CopyErr _)) ->
+            case model.openai of
+                Authenticating authenticating ->
+                    ( { model | openai = Authenticating { authenticating | copied = False } }, Cmd.none )
+
+                _ ->
+                    ( model, Cmd.none )
+
         GotInterop (Err _) ->
             ( model, Cmd.none )
+
+
+ask : (Result String a -> Msg) -> Codex.Request a -> Cmd Msg
+ask toMsg request =
+    Http.request
+        { method = request.method
+        , headers = List.map (\( name, content ) -> Http.header name content) request.headers
+        , url = request.url
+        , body = Http.stringBody request.mime request.body
+        , expect = Http.expectStringResponse toMsg request.expect
+        , timeout = Nothing
+        , tracker = Nothing
+        }
+
+
+wait : Codex.Code -> Cmd Msg
+wait code =
+    Task.perform (\_ -> PollDue) (Process.sleep (code.interval * 1000))
+
+
+choose : (Chosen -> Chosen) -> Model -> ( Model, Cmd Msg )
+choose change model =
+    case model.openai of
+        SignedIn chosen ->
+            let
+                changed =
+                    change chosen
+            in
+            ( { model | openai = SignedIn changed }
+            , InteropPorts.fromElm
+                (Interop.WriteLocalStorage
+                    { key = keys.settings
+                    , value =
+                        Just
+                            (Encode.encode 0
+                                (Encode.object
+                                    [ ( "model", Encode.string changed.model.slug )
+                                    , ( "effort", Maybe.withDefault Encode.null (Maybe.map Encode.string changed.effort) )
+                                    , ( "fast", Encode.bool changed.fast )
+                                    ]
+                                )
+                            )
+                    }
+                )
+            )
+
+        _ ->
+            ( model, Cmd.none )
+
+
+preference : Decode.Decoder Preference
+preference =
+    Decode.map3 Preference
+        (Decode.field "model" (Decode.nullable Decode.string))
+        (Decode.field "effort" (Decode.nullable Decode.string))
+        (Decode.field "fast" Decode.bool)
+
+
+level : Maybe String -> Codex.Model -> Maybe String
+level current picked =
+    List.head (List.filter (\effort -> Just effort == current) picked.efforts ++ List.filterMap identity [ picked.effort ] ++ picked.efforts)
 
 
 next : Maybe String -> List { id : String, label : String } -> Maybe String
@@ -554,7 +792,7 @@ subscriptions model =
 
 view : Model -> Html Msg
 view model =
-    div [ class "fixed inset-0 flex flex-col bg-black font-mono text-white" ]
+    div [ class "dark fixed inset-0 flex flex-col bg-black font-mono text-white" ]
         [ canvas [ id "canvas", width model.width, height model.height, class "absolute inset-0 size-full" ] []
         , div [ class "relative flex-1 overflow-auto bg-black/40" ]
             [ div [ class "grid min-h-full grid-cols-1 text-sm break-words" ]
@@ -575,16 +813,19 @@ view model =
 
             _ ->
                 text ""
-        , footer [ class "relative flex h-8 shrink-0 items-center justify-between gap-4 bg-black/80 px-4 text-sm" ]
-            [ case status model of
-                Ready ->
-                    span [ class "size-2.5 rounded-full bg-green-400", title "ok" ] []
+        , footer [ class "relative flex h-8 shrink-0 items-center justify-between gap-4 bg-black/80 px-4 font-sans text-sm" ]
+            [ div [ class "flex shrink-0 items-center gap-4 text-white/60" ]
+                [ case status model of
+                    Ready ->
+                        span [ class "size-2.5 rounded-full bg-green-400", title "ok" ] []
 
-                Busy message ->
-                    span [ class "size-2.5 rounded-full bg-yellow-400", title message ] []
+                    Busy message ->
+                        span [ class "size-2.5 rounded-full bg-yellow-400", title message ] []
 
-                Broken message ->
-                    span [ class "size-2.5 rounded-full bg-red-400", title message ] []
+                    Broken message ->
+                        span [ class "size-2.5 rounded-full bg-red-400", title message ] []
+                , provider model.openai
+                ]
             , div [ class "flex shrink-0 items-center gap-4 text-white/60" ]
                 [ toggle Phosphor.webcam Phosphor.webcamSlash "camera" CamPressed (usage model.gpu).cam model.cam
                 , toggle Phosphor.microphone Phosphor.microphoneSlash "microphone" MicPressed (usage model.gpu).mic model.mic
@@ -624,6 +865,81 @@ highlight code =
             (Wgsl.tokens code)
             ++ [ text "\n" ]
         )
+
+
+provider : OpenAi -> Html Msg
+provider openai =
+    let
+        logo =
+            Phosphor.openAiLogo Phosphor.Regular |> Phosphor.toHtml []
+
+        plain words =
+            Button.new |> Button.text words |> Button.ghost
+
+        busy words =
+            plain words |> Button.startIcon (Spinner.view []) |> Button.toHtml [ disabled True ]
+    in
+    case openai of
+        SignedOut ->
+            plain "Open AI" |> Button.startIcon logo |> Button.toHtml [ onClick OpenAiPressed ]
+
+        Refused error ->
+            plain "Open AI" |> Button.startIcon logo |> Button.destructive |> Button.toHtml [ onClick OpenAiPressed, title error ]
+
+        Requesting ->
+            busy "Open AI"
+
+        Linking code ->
+            plain code.user |> Button.startIcon logo |> Button.toAnchor [ href Codex.verification, target "_blank", rel "noreferrer", onClick CodePressed ]
+
+        Authenticating { code, copied } ->
+            if copied then
+                busy "Authenticating"
+
+            else
+                busy ("Authenticating " ++ code.user)
+
+        Exchanging ->
+            busy "Authenticating"
+
+        Fetching _ ->
+            busy "Fetching models"
+
+        SignedIn { models, model, effort, fast } ->
+            DropdownMenu.new
+                |> DropdownMenu.id "openai"
+                |> DropdownMenu.trigger (Button.new |> Button.ghost |> Button.toAttributes) [ logo, text model.name ]
+                |> DropdownMenu.content
+                    (List.concat
+                        [ [ DropdownMenu.group
+                                (DropdownMenu.label [ text "Model" ]
+                                    :: List.map (\option -> DropdownMenu.radioItem (option == model) [ onClick (ModelPicked option) ] [ text option.name ]) models
+                                )
+                          , DropdownMenu.separator
+                          ]
+                        , if List.isEmpty model.efforts then
+                            []
+
+                          else
+                            [ DropdownMenu.submenu
+                                [ span [ class "flex-1" ] [ text "Thinking effort" ]
+                                , span [ class "ps-4 text-xs text-muted-foreground capitalize" ] [ text (Maybe.withDefault "" effort) ]
+                                ]
+                                (List.map (\option -> DropdownMenu.radioItem (Just option == effort) [ onClick (EffortPicked option) ] [ span [ class "capitalize" ] [ text option ] ]) model.efforts)
+                            ]
+                        , [ if model.fast then
+                                DropdownMenu.checkboxItem fast [ onClick FastPressed ] [ text "Fast mode" ]
+
+                            else
+                                DropdownMenu.checkboxItem False [] [ text "Fast mode" ] |> DropdownMenu.disabled
+                          , DropdownMenu.separator
+                          , DropdownMenu.item [ onClick LogoutPressed ] [ Phosphor.signOut Phosphor.Regular |> Phosphor.toHtml [], text "Logout" ]
+                                |> DropdownMenu.destructive
+                          ]
+                        ]
+                    )
+                |> DropdownMenu.top
+                |> DropdownMenu.toHtml []
 
 
 toggle : Phosphor.Icon -> Phosphor.Icon -> String -> Msg -> Bool -> Input -> Html Msg
@@ -709,12 +1025,15 @@ status model =
                     Busy "compiling…"
 
                 ( Nothing, Just _ ) ->
-                    case ( model.cam.stream, model.mic.stream ) of
-                        ( Failed message, _ ) ->
+                    case ( model.cam.stream, model.mic.stream, model.openai ) of
+                        ( Failed message, _, _ ) ->
                             Broken ("cam: " ++ message)
 
-                        ( _, Failed message ) ->
+                        ( _, Failed message, _ ) ->
                             Broken ("mic: " ++ message)
+
+                        ( _, _, Refused message ) ->
+                            Broken ("openai: " ++ message)
 
                         _ ->
                             let

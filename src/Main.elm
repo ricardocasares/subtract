@@ -18,6 +18,7 @@ import Process
 import Task
 import UI.Button as Button
 import UI.DropdownMenu as DropdownMenu
+import UI.Separator as Separator
 import UI.Spinner as Spinner
 import Uniform
 import Wgsl
@@ -39,6 +40,7 @@ main =
 
 type alias Model =
     { code : String
+    , rendered : String
     , width : Int
     , height : Int
     , time : Float
@@ -104,6 +106,7 @@ type Gpu
 init : Decode.Value -> ( Model, Cmd Msg )
 init _ =
     ( { code = shader
+      , rendered = shader
       , width = 0
       , height = 0
       , time = 0
@@ -344,7 +347,7 @@ update msg model =
         RenderPressed ->
             case model.gpu of
                 Acquired { handle } ->
-                    ( model, compile handle model.code )
+                    ( { model | rendered = model.code }, compile handle model.code )
 
                 _ ->
                     ( model, Cmd.none )
@@ -512,7 +515,7 @@ update msg model =
             )
 
         GotInterop (Ok (Interop.AcquireGpuOk { gpu })) ->
-            ( { model | gpu = Acquired { handle = gpu, pipeline = Nothing, uniforms = [], bindings = [], error = Nothing } }
+            ( { model | rendered = model.code, gpu = Acquired { handle = gpu, pipeline = Nothing, uniforms = [], bindings = [], error = Nothing } }
             , compile gpu model.code
             )
 
@@ -809,27 +812,34 @@ view model =
             ]
         , case status model of
             Broken message ->
-                div [ class "pointer-events-none absolute top-4 right-4 max-w-md rounded-md border border-red-400/40 bg-black/80 p-3 text-xs whitespace-pre-wrap text-red-400" ] [ text message ]
+                div [ class "pointer-events-none absolute top-4 right-4 max-w-md text-sm whitespace-pre-wrap text-red-400 [paint-order:stroke_fill] [-webkit-text-stroke:3px_black]" ] [ text message ]
 
             _ ->
                 text ""
-        , footer [ class "relative flex h-8 shrink-0 items-center justify-between gap-4 bg-black/80 px-4 font-sans text-sm" ]
-            [ div [ class "flex shrink-0 items-center gap-4 text-white/60" ]
+        , footer [ class "relative flex h-7 shrink-0 items-center justify-between gap-2 border-t bg-black px-1 font-sans text-sm text-foreground/80" ]
+            [ div [ class "flex shrink-0 items-center gap-0.5" ]
                 [ case status model of
                     Ready ->
-                        span [ class "size-2.5 rounded-full bg-green-400", title "ok" ] []
+                        span [ class "mx-1.5 size-2 rounded-full bg-green-400", title "ok" ] []
 
                     Busy message ->
-                        span [ class "size-2.5 rounded-full bg-yellow-400", title message ] []
+                        span [ class "mx-1.5 size-2 rounded-full bg-yellow-400", title message ] []
 
                     Broken message ->
-                        span [ class "size-2.5 rounded-full bg-red-400", title message ] []
+                        span [ class "mx-1.5 size-2 rounded-full bg-red-400", title message ] []
+                , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
+                , button
+                    (Button.toAttributes (Button.new |> Button.ghost |> Button.extraSmall)
+                        ++ [ class "rounded-sm! px-1.5! text-sm! font-normal!", type_ "button", title "Render", disabled (model.code == model.rendered), onClick RenderPressed ]
+                    )
+                    [ text "⌘↵" ]
+                , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
                 , provider model.openai
                 ]
-            , div [ class "flex shrink-0 items-center gap-4 text-white/60" ]
+            , div [ class "flex shrink-0 items-center gap-0.5" ]
                 [ toggle Phosphor.webcam Phosphor.webcamSlash "camera" CamPressed (usage model.gpu).cam model.cam
+                , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
                 , toggle Phosphor.microphone Phosphor.microphoneSlash "microphone" MicPressed (usage model.gpu).mic model.mic
-                , span [] [ text "⌘↵ render" ]
                 ]
             ]
         ]
@@ -871,26 +881,26 @@ provider : OpenAi -> Html Msg
 provider openai =
     let
         logo =
-            Phosphor.openAiLogo Phosphor.Regular |> Phosphor.toHtml []
+            Phosphor.openAiLogo Phosphor.Regular |> Phosphor.withClass "size-4" |> Phosphor.toHtml []
 
         plain words =
-            Button.new |> Button.text words |> Button.ghost
+            Button.new |> Button.text words |> Button.ghost |> Button.extraSmall
 
         busy words =
-            plain words |> Button.startIcon (Spinner.view []) |> Button.toHtml [ disabled True ]
+            plain words |> Button.startIcon (Spinner.view [ class "size-3.5!" ]) |> Button.toHtml [ class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!", disabled True ]
     in
     case openai of
         SignedOut ->
-            plain "Open AI" |> Button.startIcon logo |> Button.toHtml [ onClick OpenAiPressed ]
+            plain "Open AI" |> Button.startIcon logo |> Button.toHtml [ class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!", onClick OpenAiPressed ]
 
         Refused error ->
-            plain "Open AI" |> Button.startIcon logo |> Button.destructive |> Button.toHtml [ onClick OpenAiPressed, title error ]
+            plain "Open AI" |> Button.startIcon logo |> Button.destructive |> Button.toHtml [ class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!", onClick OpenAiPressed, title error ]
 
         Requesting ->
             busy "Open AI"
 
         Linking code ->
-            plain code.user |> Button.startIcon logo |> Button.toAnchor [ href Codex.verification, target "_blank", rel "noreferrer", onClick CodePressed ]
+            plain code.user |> Button.startIcon logo |> Button.toAnchor [ class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!", href Codex.verification, target "_blank", rel "noreferrer", onClick CodePressed ]
 
         Authenticating { code, copied } ->
             if copied then
@@ -908,7 +918,7 @@ provider openai =
         SignedIn { models, model, effort, fast } ->
             DropdownMenu.new
                 |> DropdownMenu.id "openai"
-                |> DropdownMenu.trigger (Button.new |> Button.ghost |> Button.toAttributes) [ logo, text model.name ]
+                |> DropdownMenu.trigger (class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!" :: (Button.new |> Button.ghost |> Button.extraSmall |> Button.toAttributes)) [ logo, text model.name ]
                 |> DropdownMenu.content
                     (List.concat
                         [ [ DropdownMenu.group
@@ -939,7 +949,7 @@ provider openai =
                         ]
                     )
                 |> DropdownMenu.top
-                |> DropdownMenu.toHtml []
+                |> DropdownMenu.toHtml [ class "bg-black!" ]
 
 
 toggle : Phosphor.Icon -> Phosphor.Icon -> String -> Msg -> Bool -> Input -> Html Msg
@@ -952,7 +962,7 @@ toggle on off name pressed used input =
     in
     button
         [ type_ "button"
-        , class "flex items-center gap-1.5 tabular-nums outline-none"
+        , class "flex h-6 items-center gap-1 rounded-sm px-1 tabular-nums outline-none hover:bg-muted"
         , class
             (case ( used, input.stream ) of
                 ( True, Closed ) ->
@@ -965,7 +975,7 @@ toggle on off name pressed used input =
                     "text-red-400"
 
                 _ ->
-                    "hover:text-white"
+                    "hover:text-foreground"
             )
         , title (Maybe.withDefault ("no " ++ name) (Maybe.map (Tuple.second >> .label) chosen))
         , onClick pressed

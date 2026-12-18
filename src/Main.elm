@@ -555,7 +555,7 @@ view model =
     div [ class "fixed inset-0 flex flex-col bg-black font-mono text-white" ]
         [ canvas [ id "canvas", width model.width, height model.height, class "absolute inset-0 size-full" ] []
         , textarea
-            [ class "relative flex-1 resize-none bg-black/40 p-4 text-sm outline-none"
+            [ class "relative flex-1 resize-none bg-black/40 p-4 text-base outline-none"
             , spellcheck False
             , value model.code
             , onInput CodeChanged

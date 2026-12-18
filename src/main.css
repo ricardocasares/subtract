@@ -9,6 +9,7 @@
 */
 
 @import "tailwindcss";
+@import "@fontsource-variable/jetbrains-mono";
 
 /* Scan the installed Elm components for class names. */
 @source "./UI";
@@ -88,6 +89,7 @@
 }
 
 @theme inline {
+  --font-mono: "JetBrains Mono Variable", ui-monospace, monospace;
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);

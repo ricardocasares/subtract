@@ -53,7 +53,7 @@ type alias Model =
     , mouse : { x : Float, y : Float }
     , cam : Input Interop.Cam
     , mic : Input Interop.Mic
-    , tab : Stream { handle : Interop.Handle Interop.Tab, audio : Interop.Sound }
+    , tab : Stream { handle : Interop.Tab, audio : Interop.Sound }
     , gpu : Gpu
     , openai : OpenAi
     , preference : Preference
@@ -119,7 +119,7 @@ type alias Chosen =
 type Input handle
     = Off
     | Unlisted String
-    | Picked { place : Int, device : { id : String, label : String }, stream : Stream (Interop.Handle handle) }
+    | Picked { place : Int, device : { id : String, label : String }, stream : Stream handle }
 
 
 type Stream handle
@@ -135,12 +135,12 @@ type Stream handle
 type Gpu
     = Acquiring
     | Unavailable String
-    | Acquired { handle : Interop.Handle Interop.Gpu, rendered : Maybe Rendered, draft : Draft }
+    | Acquired { handle : Interop.Gpu, rendered : Maybe Rendered, draft : Draft }
 
 
 type alias Rendered =
     { code : String
-    , pipeline : Interop.Handle Interop.Pipeline
+    , pipeline : Interop.Pipeline
     , uniforms : List Uniform.Uniform
     , bindings : List Uniform.Binding
     }
@@ -149,7 +149,7 @@ type alias Rendered =
 type Draft
     = Checking
     | Rendering
-    | Valid (Interop.Handle Interop.Pipeline)
+    | Valid Interop.Pipeline
     | Invalid String
 
 
@@ -336,7 +336,7 @@ fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
 type Action handle
     = Keep
     | Acquire String
-    | Release (Interop.Handle handle)
+    | Release handle
 
 
 sync : Bool -> Input handle -> ( Input handle, Action handle )
@@ -366,7 +366,7 @@ sync used input =
             ( input, Keep )
 
 
-drop : Stream (Interop.Handle handle) -> Action handle
+drop : Stream handle -> Action handle
 drop flow =
     case flow of
         Open handle ->
@@ -403,7 +403,7 @@ next current place devices =
                 next current (place + 1) rest
 
 
-opened : String -> Interop.Handle handle -> Input handle -> ( Input handle, Action handle )
+opened : String -> handle -> Input handle -> ( Input handle, Action handle )
 opened device handle input =
     case input of
         Picked picked ->
@@ -448,7 +448,7 @@ lost device input =
             ( input, Keep )
 
 
-stream : Input handle -> Stream (Interop.Handle handle)
+stream : Input handle -> Stream handle
 stream input =
     case input of
         Off ->
@@ -541,7 +541,7 @@ acquire =
     InteropPorts.fromElm (Interop.AcquireGpu { canvas = "canvas" })
 
 
-compile : Interop.Handle Interop.Gpu -> String -> Cmd Msg
+compile : Interop.Gpu -> String -> Cmd Msg
 compile gpu code =
     let
         slots =
@@ -563,12 +563,12 @@ compile gpu code =
     InteropPorts.fromElm (Interop.CompileShader { gpu = gpu, code = code, cams = slots.cams, samplers = slots.samplers })
 
 
-render : String -> Interop.Handle Interop.Pipeline -> Rendered
+render : String -> Interop.Pipeline -> Rendered
 render code pipeline =
     { code = code, pipeline = pipeline, uniforms = Uniform.parse code, bindings = Uniform.bindings code }
 
 
-bind : Model -> List Uniform.Binding -> Maybe { cams : List { binding : Int, cam : Interop.Handle Interop.Cam }, tabs : List { binding : Int, tab : Interop.Handle Interop.Tab }, samplers : List Int }
+bind : Model -> List Uniform.Binding -> Maybe { cams : List { binding : Int, cam : Interop.Cam }, tabs : List { binding : Int, tab : Interop.Tab }, samplers : List Int }
 bind model =
     List.foldr
         (\{ binding, resource } ->
@@ -1308,7 +1308,7 @@ open flow =
             Nothing
 
 
-audio : Uniform.Source -> Maybe (Interop.Handle Interop.Mic) -> List Uniform.Uniform -> List { offset : Int, audio : Interop.Handle Interop.Mic }
+audio : Uniform.Source -> Maybe Interop.Mic -> List Uniform.Uniform -> List { offset : Int, audio : Interop.Mic }
 audio wanted heard uniforms =
     case heard of
         Just handle ->
@@ -1906,7 +1906,7 @@ health model =
                                     Busy (String.join ", " hints)
 
 
-silent : Bool -> Stream { handle : Interop.Handle Interop.Tab, audio : Interop.Sound } -> Maybe String
+silent : Bool -> Stream { handle : Interop.Tab, audio : Interop.Sound } -> Maybe String
 silent used flow =
     case ( used, flow ) of
         ( True, Open shared ) ->

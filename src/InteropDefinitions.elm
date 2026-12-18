@@ -1,4 +1,4 @@
-module InteropDefinitions exposing (Cam, Flags, FromElm(..), Gpu, Handle, Kind(..), Mic, Pipeline, Sound(..), Tab, ToElm(..), interop, sound)
+module InteropDefinitions exposing (Cam, Flags, FromElm(..), Gpu, Kind(..), Mic, Pipeline, Sound(..), Tab, ToElm(..), interop, sound)
 
 import Json.Decode
 import Json.Encode
@@ -19,49 +19,42 @@ interop =
     }
 
 
-{-| Something TypeScript made, such as a WebGPU device or a camera's stream. Elm keeps it
-and hands it back, it never looks inside. `resource` says which one it is.
--}
-type Handle resource
-    = Handle Json.Decode.Value
-
-
 type Gpu
-    = GpuHandle
+    = GpuHandle Json.Decode.Value
 
 
 type Pipeline
-    = PipelineHandle
+    = PipelineHandle Json.Decode.Value
 
 
 type Cam
-    = CamHandle
+    = CamHandle Json.Decode.Value
 
 
 type Mic
-    = MicHandle
+    = MicHandle Json.Decode.Value
 
 
 type Tab
-    = TabHandle
+    = TabHandle Json.Decode.Value
 
 
-sound : Handle Tab -> Handle Mic
-sound (Handle value) =
-    Handle value
+sound : Tab -> Mic
+sound (TabHandle value) =
+    MicHandle value
 
 
 type FromElm
     = AcquireGpu { canvas : String }
-    | CompileShader { gpu : Handle Gpu, code : String, cams : List Int, samplers : List Int }
-    | Draw { gpu : Handle Gpu, pipeline : Handle Pipeline, uniforms : List { offset : Int, scalar : Uniform.Scalar, values : List Float }, cams : List { binding : Int, cam : Handle Cam }, tabs : List { binding : Int, tab : Handle Tab }, samplers : List Int, volumes : List { offset : Int, audio : Handle Mic }, bands : List { offset : Int, audio : Handle Mic } }
+    | CompileShader { gpu : Gpu, code : String, cams : List Int, samplers : List Int }
+    | Draw { gpu : Gpu, pipeline : Pipeline, uniforms : List { offset : Int, scalar : Uniform.Scalar, values : List Float }, cams : List { binding : Int, cam : Cam }, tabs : List { binding : Int, tab : Tab }, samplers : List Int, volumes : List { offset : Int, audio : Mic }, bands : List { offset : Int, audio : Mic } }
     | ListDevices { kind : Kind }
     | AcquireCam { device : String }
-    | ReleaseCam { cam : Handle Cam }
+    | ReleaseCam { cam : Cam }
     | AcquireMic { device : String }
-    | ReleaseMic { mic : Handle Mic }
+    | ReleaseMic { mic : Mic }
     | AcquireTab
-    | ReleaseTab { tab : Handle Tab }
+    | ReleaseTab { tab : Tab }
     | ReadLocalStorage { key : String }
     | WriteLocalStorage { key : String, value : Maybe String }
     | Copy { text : String }
@@ -79,20 +72,20 @@ type Sound
 
 
 type ToElm
-    = AcquireGpuOk { gpu : Handle Gpu }
+    = AcquireGpuOk { gpu : Gpu }
     | AcquireGpuErr { error : String }
-    | CompileShaderOk { pipeline : Handle Pipeline, code : String }
+    | CompileShaderOk { pipeline : Pipeline, code : String }
     | CompileShaderErr { code : String, error : String }
     | GpuLost { error : String }
     | ListDevicesOk { kind : Kind, devices : List { id : String, label : String } }
     | ListDevicesErr { kind : Kind, error : String }
-    | AcquireCamOk { device : String, cam : Handle Cam }
+    | AcquireCamOk { device : String, cam : Cam }
     | AcquireCamErr { device : String, error : String }
     | CamLost { device : String }
-    | AcquireMicOk { device : String, mic : Handle Mic }
+    | AcquireMicOk { device : String, mic : Mic }
     | AcquireMicErr { device : String, error : String }
     | MicLost { device : String }
-    | AcquireTabOk { tab : Handle Tab, audio : Sound }
+    | AcquireTabOk { tab : Tab, audio : Sound }
     | AcquireTabErr { error : String }
     | TabLost
     | ReadLocalStorageOk { key : String, value : Maybe String }
@@ -163,7 +156,7 @@ fromElm =
             )
         |> TsEncode.variantTagged "CompileShader"
             (TsEncode.object
-                [ TsEncode.required "gpu" .gpu handle
+                [ TsEncode.required "gpu" .gpu gpuHandle
                 , TsEncode.required "code" .code TsEncode.string
                 , TsEncode.required "cams" .cams (TsEncode.list TsEncode.int)
                 , TsEncode.required "samplers" .samplers (TsEncode.list TsEncode.int)
@@ -171,8 +164,8 @@ fromElm =
             )
         |> TsEncode.variantTagged "Draw"
             (TsEncode.object
-                [ TsEncode.required "gpu" .gpu handle
-                , TsEncode.required "pipeline" .pipeline handle
+                [ TsEncode.required "gpu" .gpu gpuHandle
+                , TsEncode.required "pipeline" .pipeline pipelineHandle
                 , TsEncode.required "uniforms"
                     .uniforms
                     (TsEncode.list
@@ -188,7 +181,7 @@ fromElm =
                     (TsEncode.list
                         (TsEncode.object
                             [ TsEncode.required "binding" .binding TsEncode.int
-                            , TsEncode.required "cam" .cam handle
+                            , TsEncode.required "cam" .cam camHandle
                             ]
                         )
                     )
@@ -197,7 +190,7 @@ fromElm =
                     (TsEncode.list
                         (TsEncode.object
                             [ TsEncode.required "binding" .binding TsEncode.int
-                            , TsEncode.required "tab" .tab handle
+                            , TsEncode.required "tab" .tab tabHandle
                             ]
                         )
                     )
@@ -232,7 +225,7 @@ fromElm =
             )
         |> TsEncode.variantTagged "ReleaseCam"
             (TsEncode.object
-                [ TsEncode.required "cam" .cam handle
+                [ TsEncode.required "cam" .cam camHandle
                 ]
             )
         |> TsEncode.variantTagged "AcquireMic"
@@ -242,13 +235,13 @@ fromElm =
             )
         |> TsEncode.variantTagged "ReleaseMic"
             (TsEncode.object
-                [ TsEncode.required "mic" .mic handle
+                [ TsEncode.required "mic" .mic micHandle
                 ]
             )
         |> TsEncode.variant0 "AcquireTab"
         |> TsEncode.variantTagged "ReleaseTab"
             (TsEncode.object
-                [ TsEncode.required "tab" .tab handle
+                [ TsEncode.required "tab" .tab tabHandle
                 ]
             )
         |> TsEncode.variantTagged "ReadLocalStorage"
@@ -280,21 +273,36 @@ fromElm =
         |> TsEncode.buildUnion
 
 
-handle : Encoder (Handle resource)
-handle =
-    TsEncode.map (\(Handle value) -> value) TsEncode.value
+gpuHandle : Encoder Gpu
+gpuHandle =
+    TsEncode.map (\(GpuHandle value) -> value) TsEncode.value
 
 
-made : Decoder (Handle resource)
-made =
-    TsDecode.map Handle TsDecode.value
+pipelineHandle : Encoder Pipeline
+pipelineHandle =
+    TsEncode.map (\(PipelineHandle value) -> value) TsEncode.value
 
 
-audio : Encoder { offset : Int, audio : Handle Mic }
+camHandle : Encoder Cam
+camHandle =
+    TsEncode.map (\(CamHandle value) -> value) TsEncode.value
+
+
+micHandle : Encoder Mic
+micHandle =
+    TsEncode.map (\(MicHandle value) -> value) TsEncode.value
+
+
+tabHandle : Encoder Tab
+tabHandle =
+    TsEncode.map (\(TabHandle value) -> value) TsEncode.value
+
+
+audio : Encoder { offset : Int, audio : Mic }
 audio =
     TsEncode.object
         [ TsEncode.required "offset" .offset TsEncode.int
-        , TsEncode.required "audio" .audio handle
+        , TsEncode.required "audio" .audio micHandle
         ]
 
 
@@ -321,22 +329,22 @@ scalar =
 toElm : Decoder ToElm
 toElm =
     TsDecode.discriminatedUnion "tag"
-        [ ( "AcquireGpuOk", TsDecode.map (\gpu -> AcquireGpuOk { gpu = gpu }) (TsDecode.field "gpu" made) )
+        [ ( "AcquireGpuOk", TsDecode.map (\gpu -> AcquireGpuOk { gpu = gpu }) (TsDecode.field "gpu" (TsDecode.map GpuHandle TsDecode.value)) )
         , ( "AcquireGpuErr", TsDecode.map (\error -> AcquireGpuErr { error = error }) (TsDecode.field "error" TsDecode.string) )
-        , ( "CompileShaderOk", TsDecode.map2 (\pipeline code -> CompileShaderOk { pipeline = pipeline, code = code }) (TsDecode.field "pipeline" made) (TsDecode.field "code" TsDecode.string) )
+        , ( "CompileShaderOk", TsDecode.map2 (\pipeline code -> CompileShaderOk { pipeline = pipeline, code = code }) (TsDecode.field "pipeline" (TsDecode.map PipelineHandle TsDecode.value)) (TsDecode.field "code" TsDecode.string) )
         , ( "CompileShaderErr", TsDecode.map2 (\code error -> CompileShaderErr { code = code, error = error }) (TsDecode.field "code" TsDecode.string) (TsDecode.field "error" TsDecode.string) )
         , ( "GpuLost", TsDecode.map (\error -> GpuLost { error = error }) (TsDecode.field "error" TsDecode.string) )
         , ( "ListDevicesOk", TsDecode.map2 (\found devices -> ListDevicesOk { kind = found, devices = devices }) (TsDecode.field "kind" kind) (TsDecode.field "devices" (TsDecode.list entry)) )
         , ( "ListDevicesErr", TsDecode.map2 (\found error -> ListDevicesErr { kind = found, error = error }) (TsDecode.field "kind" kind) (TsDecode.field "error" TsDecode.string) )
-        , ( "AcquireCamOk", TsDecode.map2 (\device cam -> AcquireCamOk { device = device, cam = cam }) (TsDecode.field "device" TsDecode.string) (TsDecode.field "cam" made) )
+        , ( "AcquireCamOk", TsDecode.map2 (\device cam -> AcquireCamOk { device = device, cam = cam }) (TsDecode.field "device" TsDecode.string) (TsDecode.field "cam" (TsDecode.map CamHandle TsDecode.value)) )
         , ( "AcquireCamErr", TsDecode.map2 (\device error -> AcquireCamErr { device = device, error = error }) (TsDecode.field "device" TsDecode.string) (TsDecode.field "error" TsDecode.string) )
         , ( "CamLost", TsDecode.map (\device -> CamLost { device = device }) (TsDecode.field "device" TsDecode.string) )
-        , ( "AcquireMicOk", TsDecode.map2 (\device mic -> AcquireMicOk { device = device, mic = mic }) (TsDecode.field "device" TsDecode.string) (TsDecode.field "mic" made) )
+        , ( "AcquireMicOk", TsDecode.map2 (\device mic -> AcquireMicOk { device = device, mic = mic }) (TsDecode.field "device" TsDecode.string) (TsDecode.field "mic" (TsDecode.map MicHandle TsDecode.value)) )
         , ( "AcquireMicErr", TsDecode.map2 (\device error -> AcquireMicErr { device = device, error = error }) (TsDecode.field "device" TsDecode.string) (TsDecode.field "error" TsDecode.string) )
         , ( "MicLost", TsDecode.map (\device -> MicLost { device = device }) (TsDecode.field "device" TsDecode.string) )
         , ( "AcquireTabOk"
           , TsDecode.map2 (\tab audible -> AcquireTabOk { tab = tab, audio = audible })
-                (TsDecode.field "tab" made)
+                (TsDecode.field "tab" (TsDecode.map TabHandle TsDecode.value))
                 (TsDecode.field "audio"
                     (TsDecode.map
                         (\heard ->

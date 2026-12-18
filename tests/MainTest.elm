@@ -70,6 +70,14 @@ suite =
                     |> ProgramTest.ensureViewHas [ Selector.attribute (Html.Attributes.title "ok") ]
                     |> interop [ ( "tag", Encode.string "CamLost" ), ( "device", Encode.string "a" ) ]
                     |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.title "cam: The device was disconnected.") ]
+        , test "the keyboard button opens the shortcuts until they are closed" <|
+            \_ ->
+                start
+                    |> ProgramTest.ensureViewHasNot [ Selector.id "shortcuts", Selector.attribute (Html.Attributes.attribute "open" "") ]
+                    |> ProgramTest.simulateDomEvent (Query.find [ Selector.attribute (Html.Attributes.title "Keyboard shortcuts") ]) Event.click
+                    |> ProgramTest.ensureViewHas [ Selector.id "shortcuts", Selector.attribute (Html.Attributes.attribute "open" ""), Selector.containing [ Selector.text "Render the shader" ] ]
+                    |> ProgramTest.simulateDomEvent (Query.find [ Selector.attribute (Html.Attributes.attribute "data-slot" "dialog-close") ]) Event.click
+                    |> ProgramTest.expectViewHasNot [ Selector.id "shortcuts", Selector.attribute (Html.Attributes.attribute "open" "") ]
         ]
 
 

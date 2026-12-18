@@ -1,4 +1,5 @@
 import { Elm, type JsonValue } from "./Main.elm";
+import "./UI/elmcn-dialog";
 
 type Gpu = {
   device: GPUDevice;

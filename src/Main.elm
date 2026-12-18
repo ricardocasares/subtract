@@ -5,7 +5,7 @@ import Browser
 import Browser.Dom
 import Browser.Events
 import Codex
-import Html exposing (Html, button, canvas, div, footer, pre, span, text, textarea)
+import Html exposing (Html, button, canvas, dd, div, dl, dt, footer, pre, span, text, textarea)
 import Html.Attributes exposing (attribute, class, classList, disabled, height, href, id, rel, spellcheck, target, title, type_, value, width)
 import Html.Events exposing (custom, onClick, onInput)
 import Html.Lazy
@@ -20,7 +20,9 @@ import Process
 import Task
 import Time
 import UI.Button as Button
+import UI.Dialog as Dialog
 import UI.DropdownMenu as DropdownMenu
+import UI.Kbd as Kbd
 import UI.Separator as Separator
 import UI.Spinner as Spinner
 import Uniform
@@ -45,6 +47,7 @@ type alias Model =
     { code : String
     , option : Modifier
     , editor : Editor
+    , help : Help
     , viewport : Maybe { width : Int, height : Int }
     , time : Float
     , mouse : { x : Float, y : Float }
@@ -65,6 +68,11 @@ type Modifier
 type Editor
     = Shown
     | Covered
+
+
+type Help
+    = Summoned
+    | Dismissed
 
 
 type OpenAi
@@ -150,6 +158,7 @@ init _ =
     ( { code = shader
       , option = Released
       , editor = Shown
+      , help = Dismissed
       , viewport = Nothing
       , time = 0
       , mouse = { x = 0, y = 0 }
@@ -602,6 +611,8 @@ type Msg
     | KeyRepeated
     | HidePressed
     | EditorFocused (Result Browser.Dom.Error ())
+    | HelpPressed
+    | HelpDismissed
     | CyclePressed Interop.Kind
     | ShareKeyed
     | OpenAiPressed
@@ -852,6 +863,12 @@ update msg model =
 
         EditorFocused _ ->
             ( model, Cmd.none )
+
+        HelpPressed ->
+            ( { model | help = Summoned }, Cmd.none )
+
+        HelpDismissed ->
+            ( { model | help = Dismissed }, Cmd.none )
 
         CyclePressed kind ->
             case ( model.option, kind ) of
@@ -1404,16 +1421,54 @@ view model =
                 , text "subtract"
                 ]
             , div [ class "flex shrink-0 items-center gap-0.5" ]
-                [ provider model.openai
-                , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
-                , button
+                [ button
                     (Button.toAttributes (Button.new |> Button.ghost |> Button.extraSmall)
                         ++ [ class "rounded-sm! px-1.5! text-sm! font-normal!", type_ "button", title "Render", disabled (not (applicable model)), onClick RenderPressed ]
                     )
                     [ text "⌘↵" ]
+                , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
+                , provider model.openai
+                , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
+                , button
+                    [ type_ "button"
+                    , class "flex h-6 items-center rounded-sm px-1 outline-none hover:bg-muted hover:text-foreground"
+                    , title "Keyboard shortcuts"
+                    , onClick HelpPressed
+                    ]
+                    [ Phosphor.keyboard Phosphor.Regular |> Phosphor.withClass "size-4" |> Phosphor.toHtml [] ]
                 ]
             ]
+        , shortcuts model.help
         ]
+
+
+shortcuts : Help -> Html Msg
+shortcuts help =
+    Dialog.new
+        |> Dialog.id "shortcuts"
+        |> Dialog.open (help == Summoned) HelpDismissed
+        |> Dialog.title [ text "Keyboard shortcuts" ]
+        |> Dialog.description [ text "Write a WGSL shader and it renders behind the code. Comments such as // @time or // @cam.frame feed its uniforms and textures." ]
+        |> Dialog.content
+            [ dl [ class "grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-2" ]
+                (List.concatMap
+                    (\( ( key, rest ), does ) ->
+                        [ dt [] [ List.foldl Kbd.key (Kbd.new |> Kbd.key key) rest |> Kbd.toHtml [] ]
+                        , dd [ class "text-muted-foreground" ] [ text does ]
+                        ]
+                    )
+                    [ ( ( "⌘", [ "↵" ] ), "Render the shader" )
+                    , ( ( "⌥", [ "↵" ] ), "Ask Open AI to do what the comment under the caret says, or cancel it" )
+                    , ( ( "⇥", [] ), "Indent the selected lines" )
+                    , ( ( "⇧", [ "⇥" ] ), "Outdent the selected lines" )
+                    , ( ( "⌘", [ "E" ] ), "Hide or show the editor" )
+                    , ( ( "Right ⌥", [ "C" ] ), "Switch to the next camera" )
+                    , ( ( "Right ⌥", [ "M" ] ), "Switch to the next microphone" )
+                    , ( ( "Right ⌥", [ "T" ] ), "Share a tab, or stop sharing it" )
+                    ]
+                )
+            ]
+        |> Dialog.toHtml [ class "font-sans sm:max-w-md" ]
 
 
 highlight : String -> Html msg
@@ -1646,7 +1701,7 @@ tint : Need -> String
 tint wanted =
     case wanted of
         Missing ->
-            "animate-pulse text-yellow-400"
+            "text-yellow-400"
 
         Live ->
             "text-green-400"

@@ -1,0 +1,13 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "rewrites": [
+    {
+      "source": "/openai/auth/:path*",
+      "destination": "https://auth.openai.com/:path*"
+    },
+    {
+      "source": "/openai/chatgpt/:path*",
+      "destination": "https://chatgpt.com/backend-api/:path*"
+    }
+  ]
+}

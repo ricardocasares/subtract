@@ -5,9 +5,10 @@ import Browser
 import Browser.Dom
 import Browser.Events
 import Codex
+import Cursor
 import Html exposing (Html, button, canvas, dd, div, dl, dt, footer, pre, span, text, textarea)
 import Html.Attributes exposing (attribute, class, classList, disabled, height, href, id, rel, spellcheck, target, title, type_, value, width)
-import Html.Events exposing (custom, onClick, onInput)
+import Html.Events exposing (custom, on, onClick, onMouseDown)
 import Html.Lazy
 import Http
 import Indent
@@ -45,6 +46,8 @@ main =
 
 type alias Model =
     { code : String
+    , cursors : Cursors
+    , history : List Marks
     , option : Modifier
     , editor : Editor
     , help : Help
@@ -57,6 +60,21 @@ type alias Model =
     , gpu : Gpu
     , openai : OpenAi
     , preference : Preference
+    }
+
+
+{-| The textarea holds the `primary` selection, the `others` are drawn over it. They belong to
+one `code`: the `history` has those an undo or a redo brings back with their code.
+-}
+type Cursors
+    = Single
+    | Multiple Marks
+
+
+type alias Marks =
+    { code : String
+    , primary : Cursor.Range
+    , others : List Cursor.Range
     }
 
 
@@ -156,6 +174,8 @@ type Draft
 init : Decode.Value -> ( Model, Cmd Msg )
 init _ =
     ( { code = shader
+      , cursors = Single
+      , history = []
       , option = Released
       , editor = Shown
       , help = Dismissed
@@ -595,6 +615,11 @@ bind model =
 type Msg
     = Resized Int Int
     | CodeChanged String
+    | Unwound String
+    | Typed { value : String, start : Int, end : Int, input : Cursor.Input }
+    | CaretMoved
+    | OccurrencePressed { value : String, start : Int, end : Int }
+    | Revealed (Result Browser.Dom.Error ())
     | RenderPressed
     | TabPressed Indent.Edit
     | AskPressed { prompt : Maybe String, code : String }
@@ -637,31 +662,115 @@ update msg model =
             ( { model | viewport = Just { width = width, height = height } }, Cmd.none )
 
         CodeChanged code ->
+            if code == model.code then
+                ( model, Cmd.none )
+
+            else
+                let
+                    moved =
+                        { model
+                            | code = code
+                            , cursors =
+                                case marked code model.cursors of
+                                    Just _ ->
+                                        model.cursors
+
+                                    Nothing ->
+                                        Single
+                        }
+
+                    changed =
+                        case assist model.openai of
+                            Declined _ ->
+                                assisted Resting moved
+
+                            _ ->
+                                moved
+                in
+                case model.gpu of
+                    Acquired acquired ->
+                        ( { changed
+                            | gpu =
+                                case acquired.draft of
+                                    Invalid _ ->
+                                        model.gpu
+
+                                    _ ->
+                                        Acquired { acquired | draft = Checking }
+                          }
+                        , compile acquired.handle code
+                        )
+
+                    _ ->
+                        ( changed, Cmd.none )
+
+        Unwound code ->
             let
-                changed =
-                    case assist model.openai of
-                        Declined _ ->
-                            assisted Resting { model | code = code }
-
-                        _ ->
-                            { model | code = code }
+                ( changed, cmd ) =
+                    update (CodeChanged code) model
             in
-            case model.gpu of
-                Acquired acquired ->
-                    ( { changed
-                        | gpu =
-                            case acquired.draft of
-                                Invalid _ ->
-                                    model.gpu
+            case List.head (List.filter (\marks -> marks.code == code) model.history) of
+                Just marks ->
+                    if model.cursors == Multiple marks then
+                        ( changed, cmd )
 
-                                _ ->
-                                    Acquired { acquired | draft = Checking }
-                      }
-                    , compile acquired.handle code
-                    )
+                    else
+                        ( { changed | cursors = Multiple marks }, Cmd.batch [ cmd, select marks.primary ] )
 
-                _ ->
-                    ( changed, Cmd.none )
+                Nothing ->
+                    ( changed, cmd )
+
+        Typed { value, start, end, input } ->
+            let
+                others =
+                    beside value { start = start, end = end } model.cursors
+
+                edit =
+                    Cursor.edit input value { start = start, end = end } others
+
+                marks =
+                    { code = edit.code, primary = edit.primary, others = edit.others }
+            in
+            ( if List.isEmpty others then
+                model
+
+              else
+                { model | cursors = Multiple marks, history = List.take 100 (marks :: model.history) }
+            , InteropPorts.fromElm (Interop.ReplaceText { id = "editor", from = edit.from, to = edit.to, text = edit.text, start = edit.primary.start, end = edit.primary.end })
+            )
+
+        CaretMoved ->
+            ( { model | cursors = Single }, Cmd.none )
+
+        OccurrencePressed { value, start, end } ->
+            let
+                others =
+                    beside value { start = start, end = end } model.cursors
+            in
+            if start /= end then
+                case Cursor.next value { start = start, end = end } others of
+                    Just found ->
+                        let
+                            marks =
+                                { code = value, primary = found, others = { start = start, end = end } :: others }
+                        in
+                        ( { model | cursors = Multiple marks, history = List.take 100 (marks :: model.history) }
+                        , Cmd.batch [ select found, reveal ]
+                        )
+
+                    Nothing ->
+                        ( model, Cmd.none )
+
+            else
+                case ( others, Cursor.word start value ) of
+                    ( [], Just found ) ->
+                        ( { model | cursors = Single }, select found )
+
+                    _ ->
+                        ( model, Cmd.none )
+
+        Revealed _ ->
+            ( model, Cmd.none )
 
         TabPressed { from, to, text, start, end } ->
             ( model, InteropPorts.fromElm (Interop.ReplaceText { id = "editor", from = from, to = to, text = text, start = start, end = end }) )
@@ -1170,6 +1279,62 @@ update msg model =
             ( model, Cmd.none )
 
 
+marked : String -> Cursors -> Maybe Marks
+marked code cursors =
+    case cursors of
+        Single ->
+            Nothing
+
+        Multiple marks ->
+            if marks.code == code then
+                Just marks
+
+            else
+                Nothing
+
+
+{-| The other cursors, while the textarea still has the code and the selection they were made for.
+-}
+beside : String -> Cursor.Range -> Cursors -> List Cursor.Range
+beside code selection cursors =
+    case marked code cursors of
+        Just marks ->
+            if marks.primary == selection then
+                marks.others
+
+            else
+                []
+
+        Nothing ->
+            []
+
+
+select : Cursor.Range -> Cmd Msg
+select { start, end } =
+    InteropPorts.fromElm (Interop.ReplaceText { id = "editor", from = start, to = start, text = "", start = start, end = end })
+
+
+reveal : Cmd Msg
+reveal =
+    Task.map3
+        (\mark box { viewport } ->
+            let
+                top =
+                    mark.element.y - box.element.y + viewport.y
+            in
+            if top < viewport.y || top + mark.element.height > viewport.y + viewport.height then
+                Browser.Dom.setViewportOf "scroller" viewport.x (top - viewport.height / 2)
+
+            else
+                Task.succeed ()
+        )
+        (Browser.Dom.getElement "cursor")
+        (Browser.Dom.getElement "scroller")
+        (Browser.Dom.getViewportOf "scroller")
+        |> Task.andThen identity
+        |> Task.attempt Revealed
+
+
 ask : (Result String a -> Msg) -> Codex.Request a -> Cmd Msg
 ask toMsg request =
     Http.request
@@ -1367,22 +1532,32 @@ view model =
                    )
             )
             []
-        , div [ class "relative flex-1 overflow-auto bg-black/40", classList [ ( "invisible", model.editor == Covered ) ] ]
+        , div [ id "scroller", class "relative flex-1 overflow-auto bg-black/40", classList [ ( "invisible", model.editor == Covered ) ] ]
             [ div [ class "grid min-h-full grid-cols-1 text-sm break-words" ]
-                [ Html.Lazy.lazy highlight model.code
+                [ Html.Lazy.lazy2 carets model.code model.cursors
+                , Html.Lazy.lazy highlight model.code
                 , textarea
-                    [ class "col-start-1 row-start-1 resize-none overflow-hidden p-4 text-transparent caret-[#7aa2f7]/70 outline-none [caret-shape:block] selection:bg-[#515c7e]/50"
-                    , id "editor"
-                    , spellcheck False
-                    , value model.code
-                    , onInput CodeChanged
-                    , custom "keydown"
+                    ([ class "col-start-1 row-start-1 resize-none overflow-hidden p-4 text-transparent caret-[#7aa2f7]/70 outline-none [caret-shape:block] selection:bg-[#515c7e]/50"
+                     , id "editor"
+                     , spellcheck False
+                     , value model.code
+                     , on "input" (Decode.map2 (<|) (Decode.oneOf [ unwound, Decode.succeed CodeChanged ]) (Decode.at [ "target", "value" ] Decode.string))
+                     , onMouseDown CaretMoved
+                     , custom "keydown"
                         (Decode.oneOf
                             [ Decode.map (\msg -> { message = msg, stopPropagation = True, preventDefault = True }) (Decode.oneOf [ cycle, hide ])
                             , Decode.map (\( msg, prevent ) -> { message = msg, stopPropagation = False, preventDefault = prevent }) keydown
                             ]
                         )
-                    ]
+                     ]
+                        ++ (case model.cursors of
+                                Multiple _ ->
+                                    [ custom "beforeinput" (Decode.map (\msg -> { message = msg, stopPropagation = False, preventDefault = True }) typed) ]
+
+                                Single ->
+                                    []
+                           )
+                    )
                     []
                 ]
             ]
@@ -1461,6 +1636,7 @@ shortcuts help =
                     , ( ( "⌥", [ "↵" ] ), "Ask Open AI to do what the comment under the caret says, or cancel it" )
                     , ( ( "⇥", [] ), "Indent the selected lines" )
                     , ( ( "⇧", [ "⇥" ] ), "Outdent the selected lines" )
+                    , ( ( "⌘", [ "D" ] ), "Select the word under the caret, then its next occurrence, to edit them together" )
                     , ( ( "⌘", [ "E" ] ), "Hide or show the editor" )
                     , ( ( "Right ⌥", [ "C" ] ), "Switch to the next camera" )
                     , ( ( "Right ⌥", [ "M" ] ), "Switch to the next microphone" )
@@ -1469,6 +1645,38 @@ shortcuts help =
                 )
             ]
         |> Dialog.toHtml [ class "font-sans sm:max-w-md" ]
+
+
+carets : String -> Cursors -> Html msg
+carets code cursors =
+    case marked code cursors of
+        Just { primary, others } ->
+            let
+                ( last, drawn ) =
+                    List.foldl
+                        (\range ( upto, nodes ) ->
+                            ( range.end
+                            , (if range == primary then
+                                span [ id "cursor" ] [ text (String.slice range.start range.end code) ]
+
+                               else if range.start == range.end then
+                                span [ class "relative" ] [ span [ class "absolute top-0 left-0 h-[1lh] w-[1ch] bg-[#7aa2f7]/70" ] [] ]
+
+                               else
+                                span [ class "bg-[#515c7e]/50" ] [ text (String.slice range.start range.end code) ]
+                              )
+                                :: text (String.slice upto range.start code)
+                                :: nodes
+                            )
+                        )
+                        ( 0, [] )
+                        (List.sortBy .start (primary :: others))
+            in
+            pre [ class "pointer-events-none col-start-1 row-start-1 p-4 whitespace-pre-wrap text-transparent", attribute "aria-hidden" "true" ]
+                (List.reverse (text (String.dropLeft last code) :: drawn))
+
+        Nothing ->
+            text ""
 
 
 highlight : String -> Html msg
@@ -1736,7 +1944,7 @@ share used flow =
         [ Phosphor.browsers Phosphor.Regular |> Phosphor.withClass "size-4" |> Phosphor.toHtml [] ]
 
 
-{-| Cmd + Enter renders, Option + Enter on a comment asks Open AI, Tab and Shift + Tab indent. Any other key fails the decoder, so it is left alone.
+{-| Cmd + Enter renders, Option + Enter on a comment asks Open AI, Tab and Shift + Tab indent, Cmd + D selects the next occurrence. A key that moves the caret leaves the other cursors. Any other key fails the decoder, so it is left alone.
 -}
 keydown : Decode.Decoder ( Msg, Bool )
 keydown =
@@ -1770,8 +1978,72 @@ keydown =
                             (Decode.at [ "target", "selectionStart" ] Decode.int)
                             (Decode.at [ "target", "selectionEnd" ] Decode.int)
 
-                    _ ->
-                        Decode.fail "not a shortcut"
+                    ( True, "d" ) ->
+                        Decode.map3 (\content start end -> ( OccurrencePressed { value = content, start = start, end = end }, True ))
+                            (Decode.at [ "target", "value" ] Decode.string)
+                            (Decode.at [ "target", "selectionStart" ] Decode.int)
+                            (Decode.at [ "target", "selectionEnd" ] Decode.int)
+
+                    ( True, "a" ) ->
+                        Decode.succeed ( CaretMoved, False )
+
+                    ( _, key ) ->
+                        if List.member key [ "Escape", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown" ] then
+                            Decode.succeed ( CaretMoved, False )
+
+                        else
+                            Decode.fail "not a shortcut"
+            )
+
+
+{-| What a key is about to do to the code, to do it at every cursor instead. Words deleted
+at once, a cut, an undo or a composed character fail the decoder, so they are left alone. So
+is an edit of ours, which some browsers announce too.
+-}
+typed : Decode.Decoder Msg
+typed =
+    Decode.map2 Tuple.pair
+        (Decode.maybe (Decode.at [ "target", "dataset", "replacing" ] Decode.string))
+        (Decode.field "inputType" Decode.string)
+        |> Decode.andThen
+            (\( replacing, kind ) ->
+                if replacing /= Nothing || kind == "insertCompositionText" then
+                    Decode.fail "not a key"
+
+                else if kind == "insertLineBreak" || kind == "insertParagraph" then
+                    Decode.succeed (Cursor.Insert "\n")
+
+                else if String.startsWith "insert" kind then
+                    Decode.map Cursor.Insert (Decode.field "data" Decode.string)
+
+                else if kind == "deleteContentBackward" then
+                    Decode.succeed Cursor.Backspace
+
+                else if kind == "deleteContentForward" then
+                    Decode.succeed Cursor.Delete
+
+                else
+                    Decode.fail "not a key"
+            )
+        |> Decode.andThen
+            (\input ->
+                Decode.map3 (\content start end -> Typed { value = content, start = start, end = end, input = input })
+                    (Decode.at [ "target", "value" ] Decode.string)
+                    (Decode.at [ "target", "selectionStart" ] Decode.int)
+                    (Decode.at [ "target", "selectionEnd" ] Decode.int)
+            )
+
+
+unwound : Decode.Decoder (String -> Msg)
+unwound =
+    Decode.field "inputType" Decode.string
+        |> Decode.andThen
+            (\kind ->
+                if kind == "historyUndo" || kind == "historyRedo" then
+                    Decode.succeed Unwound
+
+                else
+                    Decode.fail "not an undo"
             )
 
 

@@ -70,6 +70,23 @@ suite =
                     |> ProgramTest.ensureViewHas [ Selector.attribute (Html.Attributes.title "ok") ]
                     |> interop [ ( "tag", Encode.string "CamLost" ), ( "device", Encode.string "a" ) ]
                     |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.title "cam: The device was disconnected.") ]
+        , test "command D on a selection marks its next occurrence" <|
+            \_ ->
+                start
+                    |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) (Event.input "a b a")
+                    |> ProgramTest.ensureViewHasNot [ Selector.id "cursor" ]
+                    |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ])
+                        (Event.custom "keydown"
+                            (Encode.object
+                                [ ( "metaKey", Encode.bool True )
+                                , ( "key", Encode.string "d" )
+                                , ( "target", Encode.object [ ( "value", Encode.string "a b a" ), ( "selectionStart", Encode.int 0 ), ( "selectionEnd", Encode.int 1 ) ] )
+                                ]
+                            )
+                        )
+                    |> ProgramTest.ensureViewHas [ Selector.id "cursor", Selector.containing [ Selector.text "a" ] ]
+                    |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) Event.mouseDown
+                    |> ProgramTest.expectViewHasNot [ Selector.id "cursor" ]
         , test "the keyboard button opens the shortcuts until they are closed" <|
             \_ ->
                 start

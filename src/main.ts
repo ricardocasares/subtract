@@ -437,12 +437,16 @@ subscribe(async (msg) => {
 
       field.focus();
       field.setSelectionRange(from, to);
+      field.dataset.replacing = "";
 
-      if (
+      const refused =
         from !== to || text
           ? !document.execCommand(text ? "insertText" : "delete", false, text)
-          : false
-      ) {
+          : false;
+
+      delete field.dataset.replacing;
+
+      if (refused) {
         return send({ tag: "ReplaceTextErr", error: "Edit refused." });
       }
 

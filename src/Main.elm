@@ -1,4 +1,4 @@
-module Main exposing (Model, Msg, main)
+module Main exposing (Model, Msg, init, main, update, view)
 
 import Assist
 import Browser

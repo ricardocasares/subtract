@@ -3,10 +3,14 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "npm run types && vite",
-    "build": "npm run types && vite build",
-    "preview": "vite preview",
-    "types": "elm-ts-interop --output src/Main.elm.d.ts"
+    "test": "elm-test",
+    "dev": "bun --sequential *:gen dev:*",
+    "dev:vite": "vite",
+    "build": "bun --sequential build:*",
+    "build:gen": "elm-ts-interop --output src/Main.elm.d.ts",
+    "build:vite": "vite build",
+    "preview": "bun --sequential build:* preview:*",
+    "preview:vite": "vite preview"
   },
   "devDependencies": {
     "@fontsource-variable/geist-mono": "^5.3.1",

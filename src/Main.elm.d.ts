@@ -21,9 +21,9 @@ export interface ElmApp {
   };
 }
 
-export type FromElm = { data : { gpu : JsonValue; height : number; pipeline : JsonValue; time : number; width : number }; tag : "Draw" } | { data : { code : string; gpu : JsonValue }; tag : "CompileShader" } | { data : { canvas : string }; tag : "AcquireGpu" };
+export type FromElm = { data : { gpu : JsonValue; pipeline : JsonValue; uniforms : { offset : number; scalar : "U32" | "I32" | "F32"; values : number[] }[] }; tag : "Draw" } | { data : { code : string; gpu : JsonValue }; tag : "CompileShader" } | { data : { canvas : string }; tag : "AcquireGpu" };
 
-export type ToElm = { gpu : JsonValue; tag : "AcquireGpuOk" } | { error : string; tag : "AcquireGpuErr" } | { pipeline : JsonValue; tag : "CompileShaderOk" } | { error : string; tag : "CompileShaderErr" } | { error : string; tag : "GpuLost" };
+export type ToElm = { gpu : JsonValue; tag : "AcquireGpuOk" } | { error : string; tag : "AcquireGpuErr" } | { code : string; pipeline : JsonValue; tag : "CompileShaderOk" } | { error : string; tag : "CompileShaderErr" } | { error : string; tag : "GpuLost" };
 
 export type Flags = null;
 

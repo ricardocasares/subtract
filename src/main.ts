@@ -64,7 +64,7 @@ subscribe(async (msg) => {
         });
 
         const buffer = device.createBuffer({
-          size: 16,
+          size: 256,
           usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
         });
 
@@ -110,13 +110,26 @@ subscribe(async (msg) => {
       return send({
         tag: "CompileShaderOk",
         pipeline: pipeline as unknown as JsonValue,
+        code: msg.data.code,
       });
     }
 
     case "Draw": {
       const { device, context, buffer, group } = msg.data.gpu as unknown as Gpu;
-      const { width, height, time } = msg.data;
-      const data = new Float32Array([width, height, time, 0]);
+      const data = new DataView(new ArrayBuffer(buffer.size));
+
+      for (const { offset, scalar, values } of msg.data.uniforms) {
+        values.forEach((value, index) => {
+          switch (scalar) {
+            case "F32":
+              return data.setFloat32(offset + index * 4, value, true);
+            case "I32":
+              return data.setInt32(offset + index * 4, value, true);
+            case "U32":
+              return data.setUint32(offset + index * 4, value, true);
+          }
+        });
+      }
 
       device.queue.writeBuffer(buffer, 0, data);
 

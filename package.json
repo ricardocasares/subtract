@@ -12,6 +12,7 @@
     "@tailwindcss/vite": "4.3.3",
     "@webgpu/types": "^0.1.74",
     "elm": "^0.19.3-0",
+    "elm-test": "^0.19.3-0",
     "elm-ts-interop": "^0.0.8",
     "tailwindcss": "4.3.3",
     "typescript": "^7.0.2",

@@ -10,6 +10,7 @@ import InteropDefinitions as Interop
 import InteropPorts
 import Json.Decode as Decode
 import Task
+import Uniform
 
 
 main : Program Decode.Value Model Msg
@@ -31,6 +32,7 @@ type alias Model =
     , width : Int
     , height : Int
     , time : Float
+    , mouse : { x : Float, y : Float }
     , gpu : Gpu
     }
 
@@ -41,7 +43,7 @@ leaves the last good `pipeline` on screen and sets `error`.
 type Gpu
     = Acquiring
     | Unavailable String
-    | Acquired { handle : Decode.Value, pipeline : Maybe Decode.Value, error : Maybe String }
+    | Acquired { handle : Decode.Value, pipeline : Maybe Decode.Value, uniforms : List Uniform.Uniform, error : Maybe String }
 
 
 init : Decode.Value -> ( Model, Cmd Msg )
@@ -50,31 +52,45 @@ init _ =
       , width = 0
       , height = 0
       , time = 0
+      , mouse = { x = 0, y = 0 }
       , gpu = Acquiring
       }
-    , Task.perform GotViewport Browser.Dom.getViewport
+    , Cmd.batch
+        [ acquire
+        , Task.perform (\{ viewport } -> Resized (round viewport.width) (round viewport.height)) Browser.Dom.getViewport
+        ]
     )
 
 
 shader : String
 shader =
     """struct Uniforms {
-  resolution: vec2f,
-  time: f32,
+    resolution: vec2f, // @resolution
+    time: f32,         // @time
+    mouse: vec2u,      // @mouse
 }
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
 
 @vertex
 fn vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
-  let corner = vec2f(f32((i << 1) & 2), f32(i & 2));
-  return vec4f(corner * 2 - 1, 0, 1);
+    let corner = vec2f(f32((i << 1) & 2), f32(i & 2));
+    return vec4f(corner * 2 - 1, 0, 1);
+}
+
+fn circle(point: vec2f, angle: f32) -> f32 {
+  let center = 0.12 * vec2f(cos(angle), sin(angle));
+  return step(length(point - center), 0.2);
 }
 
 @fragment
 fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
-  let uv = position.xy / u.resolution;
-  return vec4f(0.5 + 0.5 * cos(u.time + uv.xyx + vec3f(0, 2, 4)), 1);
+  let point = (position.xy - vec2f(u.mouse)) / u.resolution.y;
+  let c = circle(point, u.time);
+  let m = circle(point, u.time + 2.0944);
+  let y = circle(point, u.time + 4.1888);
+  let ink = mix(vec3f(1), vec3f(0, 1, 1), c) * mix(vec3f(1), vec3f(1, 0, 1), m) * mix(vec3f(1), vec3f(1, 1, 0), y);
+  return vec4f(ink * max(c, max(m, y)), 1);
 }
 """
 
@@ -89,21 +105,17 @@ acquire =
 
 
 type Msg
-    = GotViewport Browser.Dom.Viewport
-    | Resized Int Int
+    = Resized Int Int
     | CodeChanged String
     | RenderPressed
     | Ticked Float
+    | MouseMoved Float Float
     | GotInterop (Result Decode.Error Interop.ToElm)
 
 
 update : Msg -> Model -> ( Model, Cmd Msg )
 update msg model =
     case msg of
-        -- The canvas is in the page by now, so its GPU can be acquired.
-        GotViewport { viewport } ->
-            ( { model | width = round viewport.width, height = round viewport.height }, acquire )
-
         Resized width height ->
             ( { model | width = width, height = height }, Cmd.none )
 
@@ -125,16 +137,33 @@ update msg model =
             in
             ( { model | time = time }
             , case model.gpu of
-                Acquired { handle, pipeline } ->
+                Acquired { handle, pipeline, uniforms } ->
                     case pipeline of
                         Just compiled ->
                             InteropPorts.fromElm
                                 (Interop.Draw
                                     { gpu = handle
                                     , pipeline = compiled
-                                    , width = model.width
-                                    , height = model.height
-                                    , time = time
+                                    , uniforms =
+                                        List.map
+                                            (\{ offset, scalar, count, source } ->
+                                                { offset = offset
+                                                , scalar = scalar
+                                                , values =
+                                                    List.take count
+                                                        (case source of
+                                                            Uniform.Mouse ->
+                                                                [ model.mouse.x, model.mouse.y ]
+
+                                                            Uniform.Resolution ->
+                                                                [ toFloat model.width, toFloat model.height ]
+
+                                                            Uniform.Time ->
+                                                                [ time ]
+                                                        )
+                                                }
+                                            )
+                                            uniforms
                                     }
                                 )
 
@@ -145,18 +174,21 @@ update msg model =
                     Cmd.none
             )
 
+        MouseMoved x y ->
+            ( { model | mouse = { x = x, y = y } }, Cmd.none )
+
         GotInterop (Ok (Interop.AcquireGpuOk { gpu })) ->
-            ( { model | gpu = Acquired { handle = gpu, pipeline = Nothing, error = Nothing } }
+            ( { model | gpu = Acquired { handle = gpu, pipeline = Nothing, uniforms = [], error = Nothing } }
             , InteropPorts.fromElm (Interop.CompileShader { gpu = gpu, code = model.code })
             )
 
         GotInterop (Ok (Interop.AcquireGpuErr { error })) ->
             ( { model | gpu = Unavailable error }, Cmd.none )
 
-        GotInterop (Ok (Interop.CompileShaderOk { pipeline })) ->
+        GotInterop (Ok (Interop.CompileShaderOk { pipeline, code })) ->
             case model.gpu of
                 Acquired acquired ->
-                    ( { model | gpu = Acquired { acquired | pipeline = Just pipeline, error = Nothing } }, Cmd.none )
+                    ( { model | gpu = Acquired { acquired | pipeline = Just pipeline, uniforms = Uniform.parse code, error = Nothing } }, Cmd.none )
 
                 _ ->
                     ( model, Cmd.none )
@@ -186,6 +218,7 @@ subscriptions model =
     Sub.batch
         [ Sub.map GotInterop InteropPorts.toElm
         , Browser.Events.onResize Resized
+        , Browser.Events.onMouseMove (Decode.map2 MouseMoved (Decode.field "clientX" Decode.float) (Decode.field "clientY" Decode.float))
         , case model.gpu of
             Acquired _ ->
                 Browser.Events.onAnimationFrameDelta Ticked

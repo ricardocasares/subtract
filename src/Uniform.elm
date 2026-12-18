@@ -1,0 +1,132 @@
+module Uniform exposing (Scalar(..), Source(..), Uniform, parse)
+
+
+type alias Uniform =
+    { offset : Int
+    , scalar : Scalar
+    , count : Int
+    , source : Source
+    }
+
+
+type Scalar
+    = F32
+    | I32
+    | U32
+
+
+type Source
+    = Mouse
+    | Resolution
+    | Time
+
+
+parse : String -> List Uniform
+parse code =
+    String.lines code
+        |> List.foldl line { offset = Nothing, uniforms = [] }
+        |> .uniforms
+        |> List.reverse
+
+
+line : String -> { offset : Maybe Int, uniforms : List Uniform } -> { offset : Maybe Int, uniforms : List Uniform }
+line text state =
+    case String.split "//" text of
+        [] ->
+            state
+
+        code :: comment ->
+            let
+                declaration =
+                    String.trim code
+            in
+            if String.startsWith "struct" declaration then
+                { state | offset = Just 0 }
+
+            else if String.startsWith "}" declaration then
+                { state | offset = Nothing }
+
+            else
+                case ( state.offset, String.split ":" declaration ) of
+                    ( Just offset, [ _, kind ] ) ->
+                        case shape (String.trim (String.replace "," "" kind)) of
+                            Just { scalar, count, align } ->
+                                let
+                                    start =
+                                        (offset + align - 1) // align * align
+                                in
+                                { offset = Just (start + count * 4)
+                                , uniforms =
+                                    case List.head (List.filterMap source (String.words (String.concat comment))) of
+                                        Just found ->
+                                            { offset = start, scalar = scalar, count = count, source = found } :: state.uniforms
+
+                                        Nothing ->
+                                            state.uniforms
+                                }
+
+                            Nothing ->
+                                { state | offset = Nothing }
+
+                    ( Just _, _ :: _ :: _ ) ->
+                        { state | offset = Nothing }
+
+                    _ ->
+                        state
+
+
+shape : String -> Maybe { scalar : Scalar, count : Int, align : Int }
+shape kind =
+    let
+        vector =
+            if String.startsWith "vec2" kind then
+                { count = 2, align = 8, rest = String.dropLeft 4 kind }
+
+            else if String.startsWith "vec3" kind then
+                { count = 3, align = 16, rest = String.dropLeft 4 kind }
+
+            else if String.startsWith "vec4" kind then
+                { count = 4, align = 16, rest = String.dropLeft 4 kind }
+
+            else
+                { count = 1, align = 4, rest = kind }
+    in
+    Maybe.map (\scalar -> { scalar = scalar, count = vector.count, align = vector.align })
+        (case String.filter (\char -> char /= '<' && char /= '>') vector.rest of
+            "f" ->
+                Just F32
+
+            "f32" ->
+                Just F32
+
+            "i" ->
+                Just I32
+
+            "i32" ->
+                Just I32
+
+            "u" ->
+                Just U32
+
+            "u32" ->
+                Just U32
+
+            _ ->
+                Nothing
+        )
+
+
+source : String -> Maybe Source
+source word =
+    case word of
+        "@mouse" ->
+            Just Mouse
+
+        "@resolution" ->
+            Just Resolution
+
+        "@time" ->
+            Just Time
+
+        _ ->
+            Nothing

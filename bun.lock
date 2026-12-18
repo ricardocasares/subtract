@@ -7,6 +7,7 @@
         "@tailwindcss/vite": "4.3.3",
         "@webgpu/types": "^0.1.74",
         "elm": "^0.19.3-0",
+        "elm-test": "^0.19.3-0",
         "elm-ts-interop": "^0.0.8",
         "tailwindcss": "4.3.3",
         "typescript": "^7.0.2",
@@ -162,7 +163,7 @@
 
     "chokidar": ["chokidar@3.6.0", "", { "dependencies": { "anymatch": "~3.1.2", "braces": "~3.0.2", "glob-parent": "~5.1.2", "is-binary-path": "~2.1.0", "is-glob": "~4.0.1", "normalize-path": "~3.0.0", "readdirp": "~3.6.0" }, "optionalDependencies": { "fsevents": "~2.3.2" } }, "sha512-7VT13fmjotKpGipCW9JEQAusEPE+Ei8nl6/g4FBAmIm0GOOLMua9NDDo/DWp0ZAxCr3cPq5ZpBqmPAQgDda2Pw=="],
 
-    "commander": ["commander@7.2.0", "", {}, "sha512-QrWXB+ZQSVPmIWIhtEO9H+gwHaMGYiF5ChvoJ+K9ZGHG/sVsa6yiesAD1GC/x46sET00Xlwo1u49RVVVzvcSkw=="],
+    "commander": ["commander@9.5.0", "", {}, "sha512-KRs7WVDKg86PWiuAqhDrAQnTXZKraVcCc6vFdL14qrZ/DcWwuRo7VoiYXalXO7S5GKpqYiVEwCbgFDfxNHKJBQ=="],
 
     "concat-map": ["concat-map@0.0.1", "", {}, "sha512-/Srv4dswyQNBfohGpz9o6Yb3Gz3SrUDqBH5rTuhGR7ahtlbYKnVxw2bCFMRljaA7EXHaXZ8wsHdodFvbkhKmqg=="],
 
@@ -173,6 +174,10 @@
     "elm": ["elm@0.19.3-0", "", { "optionalDependencies": { "@elm_binaries/darwin_arm64": "0.19.3-0", "@elm_binaries/darwin_x64": "0.19.3-0", "@elm_binaries/linux_arm64": "0.19.3-0", "@elm_binaries/linux_x64": "0.19.3-0", "@elm_binaries/win32_x64": "0.19.3-0" }, "hasInstallScript": true, "bin": { "elm": "bin/elm" } }, "sha512-k7M033Vbzsi4w7G0kByQToRnVK5yaEddzNXTZynRXaJYzwhMI17RRP7GGxdieiIL5kurl2w07ht6/4yQudJ9HA=="],
 
     "elm-esm": ["elm-esm@1.1.4", "", { "dependencies": { "which": "^2.0.2" }, "bin": { "elm-esm": "src/run.js" } }, "sha512-dGWDtgsdDrhn3GFl/uT6Yt5DIBgnvOmakLNl6brkoYqb7i8mQ/beHoR+emx3ux4M4sq3GpRfRvzMoiRHVcaWKw=="],
+
+    "elm-solve-deps-wasm": ["elm-solve-deps-wasm@2.0.0", "", {}, "sha512-11OV8FgB9qsth/F94q2SJjb1MoEgbworSyNM1L+YlxVoaxp7wtWPyA8cNcPEkSoIKG1B8Tqg68ED1P6dVamHSg=="],
+
+    "elm-test": ["elm-test@0.19.3-0", "", { "dependencies": { "chokidar": "^3.5.3", "commander": "^9.4.1", "elm-solve-deps-wasm": "^1.0.2 || ^2.0.0", "tinyglobby": "^0.2.10", "which": "^2.0.2" }, "bin": { "elm-test": "bin/elm-test" } }, "sha512-esZZZjWvx51UrG9aoe4hs3nPpzuT/EOeAE3gwcDQWRJStc8dXYKSZKkc9RThhJFhvff22gcoiQfPJjpnQD1Frw=="],
 
     "elm-ts-interop": ["elm-ts-interop@0.0.8", "", { "dependencies": { "chokidar": "^3.5.2", "commander": "^7.1.0", "cross-spawn": "^7.0.3", "node-elm-compiler": "^5.0.5", "typescript": "^4.1.5" }, "bin": "src/index.js" }, "sha512-Ull6tl4MZk3tQKn5fna1qiHCXa99AYgzIL+4FSJiTcfHsOy8Se3F7ww0QyrCIFGVtzP/2F99rbzRI3MHH6Rdag=="],
 
@@ -331,6 +336,8 @@
     "@tailwindcss/oxide-wasm32-wasi/tslib": ["tslib@2.8.1", "", { "bundled": true }, ""],
 
     "anymatch/picomatch": ["picomatch@2.3.2", "", {}, "sha512-V7+vQEJ06Z+c5tSye8S+nHUfI51xoXIXjHQ99cQtKUkQqqO1kO/KCJUfZXuB47h/YBlDhah2H3hdUGXn8ie0oA=="],
+
+    "elm-ts-interop/commander": ["commander@7.2.0", "", {}, "sha512-QrWXB+ZQSVPmIWIhtEO9H+gwHaMGYiF5ChvoJ+K9ZGHG/sVsa6yiesAD1GC/x46sET00Xlwo1u49RVVVzvcSkw=="],
 
     "elm-ts-interop/typescript": ["typescript@4.9.5", "", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-1FXk9E2Hm+QzZQ7z+McJiHL4NW1F2EzMu9Nq9i3zAaGqibafqYwCVU6WyWAuyQRRzOlxou8xZSyXLEN8oKj24g=="],
 

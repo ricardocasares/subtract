@@ -1399,6 +1399,10 @@ view model =
                 , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
                 , share (usage model.gpu).tab model.tab
                 ]
+            , div [ class "pointer-events-none absolute left-1/2 flex -translate-x-1/2 items-center gap-1.5 font-mono font-bold" ]
+                [ Phosphor.subtractSquare Phosphor.Bold |> Phosphor.withClass "size-4" |> Phosphor.toHtml []
+                , text "subtract"
+                ]
             , div [ class "flex shrink-0 items-center gap-0.5" ]
                 [ provider model.openai
                 , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]

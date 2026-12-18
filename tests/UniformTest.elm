@@ -55,6 +55,15 @@ suite =
                         , { offset = 28, scalar = Uniform.F32, count = 1, source = Uniform.TabVolume }
                         , { offset = 32, scalar = Uniform.F32, count = 3, source = Uniform.TabBands }
                         ]
+        , test "bands on a field too small for them are not bound" <|
+            \_ ->
+                Uniform.parse """struct Uniforms {
+  bands: vec2f, // @mic.bands
+  tones: f32, // @tab.bands
+  volume: f32, // @mic.volume
+}
+"""
+                    |> Expect.equal [ { offset = 12, scalar = Uniform.F32, count = 1, source = Uniform.MicVolume } ]
         , test "binds annotated resources to their binding" <|
             \_ ->
                 Uniform.bindings """@group(0) @binding(0) var<uniform> u: Uniforms;

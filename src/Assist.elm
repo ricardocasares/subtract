@@ -89,8 +89,8 @@ comment caret code =
 
 {-| The request for patches to `code` that do what `prompt` says.
 -}
-ask : { session : Codex.Session, model : String, effort : Maybe String, fast : Bool, prompt : String, code : String } -> Codex.Request (List Patch)
-ask { session, model, effort, fast, prompt, code } =
+ask : { session : Codex.Session, model : String, effort : Maybe String, speed : Codex.Speed, prompt : String, code : String } -> Codex.Request (List Patch)
+ask { session, model, effort, speed, prompt, code } =
     { method = "POST"
     , url = "/openai/chatgpt/codex/responses"
     , headers = [ ( "authorization", "Bearer " ++ session.access ), ( "chatgpt-account-id", session.account ) ]
@@ -138,11 +138,12 @@ ask { session, model, effort, fast, prompt, code } =
 
                         Nothing ->
                             []
-                    , if fast then
-                        [ ( "service_tier", Encode.string "priority" ) ]
+                    , case speed of
+                        Codex.Fast ->
+                            [ ( "service_tier", Encode.string "priority" ) ]
 
-                      else
-                        []
+                        Codex.Standard ->
+                            []
                     ]
                 )
             )

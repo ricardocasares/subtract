@@ -1,4 +1,4 @@
-module Main exposing (Model, Msg, init, main, update, view)
+module Main exposing (Model, Msg(..), init, main, update, view)
 
 import Assist
 import Browser
@@ -18,6 +18,7 @@ import Json.Encode as Encode
 import Phosphor
 import Process
 import Task
+import Time
 import UI.Button as Button
 import UI.DropdownMenu as DropdownMenu
 import UI.Separator as Separator
@@ -42,32 +43,45 @@ main =
 
 type alias Model =
     { code : String
-    , rendered : String
-    , option : Bool
-    , hidden : Bool
-    , width : Int
-    , height : Int
+    , option : Modifier
+    , editor : Editor
+    , viewport : Maybe { width : Int, height : Int }
     , time : Float
     , mouse : { x : Float, y : Float }
-    , cam : Input
-    , mic : Input
-    , tab : Stream { handle : Decode.Value, audio : Bool }
+    , cam : Input Interop.Cam
+    , mic : Input Interop.Mic
+    , tab : Stream { handle : Interop.Handle Interop.Tab, audio : Interop.Sound }
     , gpu : Gpu
     , openai : OpenAi
-    , assist : Assist
     , preference : Preference
     }
+
+
+type Modifier
+    = Held
+    | Released
+
+
+type Editor
+    = Shown
+    | Covered
 
 
 type OpenAi
     = SignedOut
     | Requesting
     | Linking Codex.Code
-    | Authenticating { code : Codex.Code, polls : Int, copied : Bool }
+    | Authenticating { code : Codex.Code, polls : Int, clipboard : Clipboard }
     | Exchanging
     | Fetching Codex.Session
     | SignedIn Chosen
     | Refused String
+
+
+type Clipboard
+    = Copying
+    | Copied
+    | Uncopied
 
 
 type Assist
@@ -80,7 +94,7 @@ type Assist
 type alias Preference =
     { model : Maybe String
     , effort : Maybe String
-    , fast : Bool
+    , speed : Codex.Speed
     }
 
 
@@ -89,15 +103,15 @@ type alias Chosen =
     , models : List Codex.Model
     , model : Codex.Model
     , effort : Maybe String
-    , fast : Bool
+    , speed : Codex.Speed
+    , assist : Assist
     }
 
 
-type alias Input =
-    { stream : Stream Decode.Value
-    , device : Maybe String
-    , devices : List { id : String, label : String }
-    }
+type Input handle
+    = Off
+    | Unlisted String
+    | Picked { place : Int, device : { id : String, label : String }, stream : Stream (Interop.Handle handle) }
 
 
 type Stream handle
@@ -107,32 +121,44 @@ type Stream handle
     | Failed String
 
 
-{-| `handle` and `pipeline` are WebGPU objects, opaque to Elm. A shader that fails to compile
-leaves the last good `pipeline` on screen and sets `error`.
+{-| A shader that fails to compile leaves the last good one `rendered` and makes the
+`draft` `Invalid`.
 -}
 type Gpu
     = Acquiring
     | Unavailable String
-    | Acquired { handle : Decode.Value, pipeline : Maybe Decode.Value, uniforms : List Uniform.Uniform, bindings : List Uniform.Binding, error : Maybe String }
+    | Acquired { handle : Interop.Handle Interop.Gpu, rendered : Maybe Rendered, draft : Draft }
+
+
+type alias Rendered =
+    { code : String
+    , pipeline : Interop.Handle Interop.Pipeline
+    , uniforms : List Uniform.Uniform
+    , bindings : List Uniform.Binding
+    }
+
+
+type Draft
+    = Checking
+    | Rendering
+    | Valid (Interop.Handle Interop.Pipeline)
+    | Invalid String
 
 
 init : Decode.Value -> ( Model, Cmd Msg )
 init _ =
     ( { code = shader
-      , rendered = shader
-      , option = False
-      , hidden = False
-      , width = 0
-      , height = 0
+      , option = Released
+      , editor = Shown
+      , viewport = Nothing
       , time = 0
       , mouse = { x = 0, y = 0 }
-      , cam = { stream = Closed, device = Nothing, devices = [] }
-      , mic = { stream = Closed, device = Nothing, devices = [] }
+      , cam = Off
+      , mic = Off
       , tab = Closed
       , gpu = Acquiring
       , openai = SignedOut
-      , assist = Resting
-      , preference = { model = Nothing, effort = Nothing, fast = False }
+      , preference = { model = Nothing, effort = Nothing, speed = Codex.Standard }
       }
     , Cmd.batch
         [ acquire
@@ -298,29 +324,132 @@ fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
 """
 
 
-type Action
+type Action handle
     = Keep
     | Acquire String
-    | Release Decode.Value
+    | Release (Interop.Handle handle)
 
 
-sync : Bool -> Input -> ( Input, Action )
+sync : Bool -> Input handle -> ( Input handle, Action handle )
 sync used input =
-    case ( used, input.device, input.stream ) of
-        ( False, _, Open value ) ->
-            ( { input | stream = Closed }, Release value )
+    case ( used, input ) of
+        ( False, Picked picked ) ->
+            ( Picked { picked | stream = Closed }, drop picked.stream )
 
-        ( False, _, _ ) ->
-            ( { input | stream = Closed }, Keep )
+        ( False, Unlisted _ ) ->
+            ( Off, Keep )
 
-        ( True, Just device, Closed ) ->
-            ( { input | stream = Opening }, Acquire device )
+        ( True, Picked picked ) ->
+            case picked.stream of
+                Closed ->
+                    ( Picked { picked | stream = Opening }, Acquire picked.device.id )
 
-        ( True, Just device, Failed _ ) ->
-            ( { input | stream = Opening }, Acquire device )
+                Failed _ ->
+                    ( Picked { picked | stream = Opening }, Acquire picked.device.id )
+
+                Opening ->
+                    ( input, Keep )
+
+                Open _ ->
+                    ( input, Keep )
 
         _ ->
             ( input, Keep )
+
+
+drop : Stream (Interop.Handle handle) -> Action handle
+drop flow =
+    case flow of
+        Open handle ->
+            Release handle
+
+        _ ->
+            Keep
+
+
+listed : List { id : String, label : String } -> Input handle -> ( Input handle, Action handle )
+listed devices input =
+    case input of
+        Picked picked ->
+            ( next (Just picked.device.id) 1 devices, drop picked.stream )
+
+        _ ->
+            ( next Nothing 1 devices, Keep )
+
+
+next : Maybe String -> Int -> List { id : String, label : String } -> Input handle
+next current place devices =
+    case ( current, devices ) of
+        ( _, [] ) ->
+            Off
+
+        ( Nothing, first :: _ ) ->
+            Picked { place = place, device = first, stream = Closed }
+
+        ( Just id, first :: rest ) ->
+            if first.id == id then
+                next Nothing (place + 1) rest
+
+            else
+                next current (place + 1) rest
+
+
+opened : String -> Interop.Handle handle -> Input handle -> ( Input handle, Action handle )
+opened device handle input =
+    case input of
+        Picked picked ->
+            case ( picked.stream, picked.device.id == device ) of
+                ( Opening, True ) ->
+                    ( Picked { picked | stream = Open handle }, Keep )
+
+                _ ->
+                    ( input, Release handle )
+
+        _ ->
+            ( input, Release handle )
+
+
+refused : String -> String -> Input handle -> Input handle
+refused device error input =
+    case input of
+        Picked picked ->
+            case ( picked.stream, picked.device.id == device ) of
+                ( Opening, True ) ->
+                    Picked { picked | stream = Failed error }
+
+                _ ->
+                    input
+
+        _ ->
+            input
+
+
+lost : String -> Input handle -> ( Input handle, Action handle )
+lost device input =
+    case input of
+        Picked picked ->
+            case ( picked.stream, picked.device.id == device ) of
+                ( Open handle, True ) ->
+                    ( Picked { picked | stream = Failed "The device was disconnected." }, Release handle )
+
+                _ ->
+                    ( input, Keep )
+
+        _ ->
+            ( input, Keep )
+
+
+stream : Input handle -> Stream (Interop.Handle handle)
+stream input =
+    case input of
+        Off ->
+            Closed
+
+        Unlisted error ->
+            Failed error
+
+        Picked picked ->
+            picked.stream
 
 
 settle : Model -> ( Model, Cmd Msg )
@@ -352,22 +481,27 @@ settle model =
 usage : Gpu -> { cam : Bool, mic : Bool, tab : Bool, sound : Bool }
 usage gpu =
     case gpu of
-        Acquired { uniforms, bindings } ->
-            let
-                sound =
-                    List.any (\{ source } -> source == Uniform.TabVolume || source == Uniform.TabBands) uniforms
-            in
-            { cam = List.any (\{ resource } -> resource == Uniform.CamFrame) bindings
-            , mic = List.any (\{ source } -> source == Uniform.MicVolume || source == Uniform.MicBands) uniforms
-            , tab = sound || List.any (\{ resource } -> resource == Uniform.TabFrame) bindings
-            , sound = sound
-            }
+        Acquired { rendered } ->
+            case rendered of
+                Just { uniforms, bindings } ->
+                    let
+                        sound =
+                            List.any (\{ source } -> source == Uniform.TabVolume || source == Uniform.TabBands) uniforms
+                    in
+                    { cam = List.any (\{ resource } -> resource == Uniform.CamFrame) bindings
+                    , mic = List.any (\{ source } -> source == Uniform.MicVolume || source == Uniform.MicBands) uniforms
+                    , tab = sound || List.any (\{ resource } -> resource == Uniform.TabFrame) bindings
+                    , sound = sound
+                    }
+
+                Nothing ->
+                    { cam = False, mic = False, tab = False, sound = False }
 
         _ ->
             { cam = False, mic = False, tab = False, sound = False }
 
 
-camCmd : Action -> Cmd Msg
+camCmd : Action Interop.Cam -> Cmd Msg
 camCmd action =
     case action of
         Keep ->
@@ -380,7 +514,7 @@ camCmd action =
             InteropPorts.fromElm (Interop.ReleaseCam { cam = cam })
 
 
-micCmd : Action -> Cmd Msg
+micCmd : Action Interop.Mic -> Cmd Msg
 micCmd action =
     case action of
         Keep ->
@@ -398,50 +532,51 @@ acquire =
     InteropPorts.fromElm (Interop.AcquireGpu { canvas = "canvas" })
 
 
-compile : Decode.Value -> String -> Cmd Msg
+compile : Interop.Handle Interop.Gpu -> String -> Cmd Msg
 compile gpu code =
     let
-        bindings =
-            Uniform.bindings code
+        slots =
+            List.foldr
+                (\{ binding, resource } found ->
+                    case resource of
+                        Uniform.CamFrame ->
+                            { found | cams = binding :: found.cams }
+
+                        Uniform.TabFrame ->
+                            { found | cams = binding :: found.cams }
+
+                        Uniform.Sampler ->
+                            { found | samplers = binding :: found.samplers }
+                )
+                { cams = [], samplers = [] }
+                (Uniform.bindings code)
     in
-    InteropPorts.fromElm
-        (Interop.CompileShader
-            { gpu = gpu
-            , code = code
-            , cams =
-                List.filterMap
-                    (\{ binding, resource } ->
-                        case resource of
-                            Uniform.CamFrame ->
-                                Just binding
-
-                            Uniform.TabFrame ->
-                                Just binding
-
-                            Uniform.Sampler ->
-                                Nothing
-                    )
-                    bindings
-            , samplers = samplers bindings
-            }
-        )
+    InteropPorts.fromElm (Interop.CompileShader { gpu = gpu, code = code, cams = slots.cams, samplers = slots.samplers })
 
 
-samplers : List Uniform.Binding -> List Int
-samplers bindings =
-    List.filterMap
+render : String -> Interop.Handle Interop.Pipeline -> Rendered
+render code pipeline =
+    { code = code, pipeline = pipeline, uniforms = Uniform.parse code, bindings = Uniform.bindings code }
+
+
+bind : Model -> List Uniform.Binding -> Maybe { cams : List { binding : Int, cam : Interop.Handle Interop.Cam }, tabs : List { binding : Int, tab : Interop.Handle Interop.Tab }, samplers : List Int }
+bind model =
+    List.foldr
         (\{ binding, resource } ->
-            case resource of
-                Uniform.Sampler ->
-                    Just binding
+            Maybe.andThen
+                (\bound ->
+                    case resource of
+                        Uniform.CamFrame ->
+                            Maybe.map (\cam -> { bound | cams = { binding = binding, cam = cam } :: bound.cams }) (open (stream model.cam))
 
-                Uniform.CamFrame ->
-                    Nothing
+                        Uniform.TabFrame ->
+                            Maybe.map (\tab -> { bound | tabs = { binding = binding, tab = tab.handle } :: bound.tabs }) (open model.tab)
 
-                Uniform.TabFrame ->
-                    Nothing
+                        Uniform.Sampler ->
+                            Just { bound | samplers = binding :: bound.samplers }
+                )
         )
-        bindings
+        (Just { cams = [], tabs = [], samplers = [] })
 
 
 
@@ -463,7 +598,7 @@ type Msg
     | CamPressed
     | MicPressed
     | SharePressed
-    | OptionChanged Bool
+    | OptionChanged Modifier
     | KeyRepeated
     | HidePressed
     | EditorFocused (Result Browser.Dom.Error ())
@@ -476,6 +611,7 @@ type Msg
     | Polled (Result String (Maybe Codex.Grant))
     | GotSession (Result String Codex.Session)
     | GotModels (Result String (List Codex.Model))
+    | Restored String Time.Posix
     | ModelPicked Codex.Model
     | EffortPicked String
     | FastPressed
@@ -487,35 +623,48 @@ update : Msg -> Model -> ( Model, Cmd Msg )
 update msg model =
     case msg of
         Resized width height ->
-            ( { model | width = width, height = height }, Cmd.none )
+            ( { model | viewport = Just { width = width, height = height } }, Cmd.none )
 
         CodeChanged code ->
-            ( { model
-                | code = code
-                , assist =
-                    case model.assist of
+            let
+                changed =
+                    case assist model.openai of
                         Declined _ ->
-                            Resting
+                            assisted Resting { model | code = code }
 
-                        kept ->
-                            kept
-              }
-            , case model.gpu of
-                Acquired { handle } ->
-                    compile handle code
+                        _ ->
+                            { model | code = code }
+            in
+            case model.gpu of
+                Acquired acquired ->
+                    ( { changed
+                        | gpu =
+                            case acquired.draft of
+                                Invalid _ ->
+                                    model.gpu
+
+                                _ ->
+                                    Acquired { acquired | draft = Checking }
+                      }
+                    , compile acquired.handle code
+                    )
 
                 _ ->
-                    Cmd.none
-            )
+                    ( changed, Cmd.none )
 
         TabPressed { from, to, text, start, end } ->
             ( model, InteropPorts.fromElm (Interop.ReplaceText { id = "editor", from = from, to = to, text = text, start = start, end = end }) )
 
         CancelPressed ->
-            ( { model | assist = Resting }, Http.cancel "openai" )
+            case assist model.openai of
+                Asking _ ->
+                    ( assisted Resting model, Http.cancel "openai" )
+
+                _ ->
+                    ( model, Cmd.none )
 
         AskPressed asked ->
-            case ( model.assist, asked.prompt, model.openai ) of
+            case ( assist model.openai, asked.prompt, model.openai ) of
                 ( Asking _, _, _ ) ->
                     update CancelPressed model
 
@@ -523,40 +672,52 @@ update msg model =
                     ( model, Cmd.none )
 
                 ( _, Just prompt, SignedIn chosen ) ->
-                    ( { model | assist = Asking asked.code }
+                    ( assisted (Asking asked.code) model
                     , ask GotPatches
                         (Assist.ask
                             { session = chosen.session
                             , model = chosen.model.slug
                             , effort = chosen.effort
-                            , fast = chosen.fast && chosen.model.fast
+                            , speed =
+                                case chosen.model.fastest of
+                                    Codex.Fast ->
+                                        chosen.speed
+
+                                    Codex.Standard ->
+                                        Codex.Standard
                             , prompt = prompt
                             , code = asked.code
                             }
                         )
                     )
 
+                ( _, Just _, SignedOut ) ->
+                    ( { model | openai = Refused "Sign in to Open AI first." }, Cmd.none )
+
+                ( _, Just _, Refused _ ) ->
+                    ( { model | openai = Refused "Sign in to Open AI first." }, Cmd.none )
+
                 _ ->
-                    ( { model | assist = Declined "Sign in to Open AI first." }, Cmd.none )
+                    ( model, Cmd.none )
 
         GotPatches result ->
-            case model.assist of
+            case assist model.openai of
                 Asking base ->
                     case Result.andThen (\patches -> Assist.plan patches base) result of
                         Ok plan ->
-                            ( { model | assist = Proposed { base = base, plan = plan } }, Cmd.none )
+                            ( assisted (Proposed { base = base, plan = plan }) model, Cmd.none )
 
                         Err error ->
-                            ( { model | assist = Declined error }, Cmd.none )
+                            ( assisted (Declined error) model, Cmd.none )
 
                 _ ->
                     ( model, Cmd.none )
 
         ApplyPressed ->
-            case model.assist of
+            case assist model.openai of
                 Proposed { base, plan } ->
                     if base == model.code then
-                        ( { model | assist = Resting }
+                        ( assisted Resting model
                         , InteropPorts.fromElm
                             (Interop.ReplaceText
                                 { id = "editor"
@@ -576,12 +737,17 @@ update msg model =
                     ( model, Cmd.none )
 
         DiscardPressed ->
-            ( { model | assist = Resting }, Cmd.none )
+            ( assisted Resting model, Cmd.none )
 
         RenderPressed ->
             case ( model.gpu, applicable model ) of
-                ( Acquired { handle }, True ) ->
-                    ( { model | rendered = model.code }, compile handle model.code )
+                ( Acquired acquired, True ) ->
+                    case acquired.draft of
+                        Valid pipeline ->
+                            settle { model | gpu = Acquired { acquired | rendered = Just (render model.code pipeline) } }
+
+                        _ ->
+                            ( { model | gpu = Acquired { acquired | draft = Rendering } }, Cmd.none )
 
                 _ ->
                     ( model, Cmd.none )
@@ -592,78 +758,53 @@ update msg model =
                     model.time + delta / 1000
             in
             ( { model | time = time }
-            , case model.gpu of
-                Acquired { handle, pipeline, uniforms, bindings } ->
-                    case pipeline of
-                        Just compiled ->
+            , case ( model.gpu, model.viewport ) of
+                ( Acquired { handle, rendered }, Just viewport ) ->
+                    case Maybe.andThen (\shown -> Maybe.map (Tuple.pair shown) (bind model shown.bindings)) rendered of
+                        Just ( { pipeline, uniforms }, bound ) ->
                             let
-                                cams =
-                                    List.filterMap
-                                        (\{ binding, resource } ->
-                                            case resource of
-                                                Uniform.CamFrame ->
-                                                    Maybe.map (\cam -> { binding = binding, cam = cam }) (open model.cam.stream)
-
-                                                Uniform.TabFrame ->
-                                                    Nothing
-
-                                                Uniform.Sampler ->
-                                                    Nothing
-                                        )
-                                        bindings
-
                                 shared =
-                                    Maybe.map .handle (open model.tab)
-
-                                tabs =
-                                    List.filterMap
-                                        (\{ binding, resource } ->
-                                            case resource of
-                                                Uniform.TabFrame ->
-                                                    Maybe.map (\tab -> { binding = binding, tab = tab }) shared
-
-                                                Uniform.CamFrame ->
-                                                    Nothing
-
-                                                Uniform.Sampler ->
-                                                    Nothing
-                                        )
-                                        bindings
+                                    Maybe.map (.handle >> Interop.sound) (open model.tab)
                             in
-                            if List.length cams + List.length tabs + List.length (samplers bindings) == List.length bindings then
-                                InteropPorts.fromElm
-                                    (Interop.Draw
-                                        { gpu = handle
-                                        , pipeline = compiled
-                                        , uniforms =
-                                            List.filterMap
-                                                (\{ offset, scalar, count, source } ->
-                                                    Maybe.map (\values -> { offset = offset, scalar = scalar, values = List.take count values })
-                                                        (case source of
-                                                            Uniform.Mouse ->
-                                                                Just [ model.mouse.x, model.mouse.y ]
+                            InteropPorts.fromElm
+                                (Interop.Draw
+                                    { gpu = handle
+                                    , pipeline = pipeline
+                                    , uniforms =
+                                        List.filterMap
+                                            (\{ offset, scalar, count, source } ->
+                                                Maybe.map (\values -> { offset = offset, scalar = scalar, values = List.take count values })
+                                                    (case source of
+                                                        Uniform.Mouse ->
+                                                            Just [ model.mouse.x, model.mouse.y ]
 
-                                                            Uniform.Resolution ->
-                                                                Just [ toFloat model.width, toFloat model.height ]
+                                                        Uniform.Resolution ->
+                                                            Just [ toFloat viewport.width, toFloat viewport.height ]
 
-                                                            Uniform.Time ->
-                                                                Just [ time ]
+                                                        Uniform.Time ->
+                                                            Just [ time ]
 
-                                                            _ ->
-                                                                Nothing
-                                                        )
-                                                )
-                                                uniforms
-                                        , volumes = audio Uniform.MicVolume 1 (open model.mic.stream) uniforms ++ audio Uniform.TabVolume 1 shared uniforms
-                                        , bands = audio Uniform.MicBands 3 (open model.mic.stream) uniforms ++ audio Uniform.TabBands 3 shared uniforms
-                                        , cams = cams
-                                        , tabs = tabs
-                                        , samplers = samplers bindings
-                                        }
-                                    )
+                                                        Uniform.MicVolume ->
+                                                            Nothing
 
-                            else
-                                Cmd.none
+                                                        Uniform.MicBands ->
+                                                            Nothing
+
+                                                        Uniform.TabVolume ->
+                                                            Nothing
+
+                                                        Uniform.TabBands ->
+                                                            Nothing
+                                                    )
+                                            )
+                                            uniforms
+                                    , volumes = audio Uniform.MicVolume (open (stream model.mic)) uniforms ++ audio Uniform.TabVolume shared uniforms
+                                    , bands = audio Uniform.MicBands (open (stream model.mic)) uniforms ++ audio Uniform.TabBands shared uniforms
+                                    , cams = bound.cams
+                                    , tabs = bound.tabs
+                                    , samplers = bound.samplers
+                                    }
+                                )
 
                         Nothing ->
                             Cmd.none
@@ -702,45 +843,61 @@ update msg model =
             ( model, Cmd.none )
 
         HidePressed ->
-            ( { model | hidden = not model.hidden }
-            , if model.hidden then
-                Task.attempt EditorFocused (Browser.Dom.focus "editor")
+            case model.editor of
+                Shown ->
+                    ( { model | editor = Covered }, Cmd.none )
 
-              else
-                Cmd.none
-            )
+                Covered ->
+                    ( { model | editor = Shown }, Task.attempt EditorFocused (Browser.Dom.focus "editor") )
 
         EditorFocused _ ->
             ( model, Cmd.none )
 
         CyclePressed kind ->
             case ( model.option, kind ) of
-                ( True, Interop.Cam ) ->
+                ( Held, Interop.Cam ) ->
                     update CamPressed model
 
-                ( True, Interop.Mic ) ->
+                ( Held, Interop.Mic ) ->
                     update MicPressed model
 
-                ( False, _ ) ->
+                ( Released, _ ) ->
                     ( model, Cmd.none )
 
         ShareKeyed ->
-            if model.option then
-                update SharePressed model
+            case model.option of
+                Held ->
+                    update SharePressed model
 
-            else
-                ( model, Cmd.none )
+                Released ->
+                    ( model, Cmd.none )
 
         OpenAiPressed ->
-            ( { model | openai = Requesting, assist = Resting }, ask GotCode Codex.askCode )
+            case model.openai of
+                SignedOut ->
+                    ( { model | openai = Requesting }, ask GotCode Codex.askCode )
 
-        GotCode (Ok code) ->
-            ( { model | openai = Linking code }, Cmd.none )
+                Refused _ ->
+                    ( { model | openai = Requesting }, ask GotCode Codex.askCode )
+
+                _ ->
+                    ( model, Cmd.none )
+
+        GotCode result ->
+            case ( model.openai, result ) of
+                ( Requesting, Ok code ) ->
+                    ( { model | openai = Linking code }, Cmd.none )
+
+                ( Requesting, Err error ) ->
+                    ( { model | openai = Refused error }, Cmd.none )
+
+                _ ->
+                    ( model, Cmd.none )
 
         CodePressed ->
             case model.openai of
                 Linking code ->
-                    ( { model | openai = Authenticating { code = code, polls = ceiling (15 * 60 / code.interval), copied = True } }
+                    ( { model | openai = Authenticating { code = code, polls = ceiling (15 * 60 / code.interval), clipboard = Copying } }
                     , Cmd.batch [ InteropPorts.fromElm (Interop.Copy { text = code.user }), wait code ]
                     )
 
@@ -755,51 +912,63 @@ update msg model =
                 _ ->
                     ( model, Cmd.none )
 
-        Polled (Ok Nothing) ->
-            case model.openai of
-                Authenticating ({ code, polls } as authenticating) ->
+        Polled result ->
+            case ( model.openai, result ) of
+                ( Authenticating ({ code, polls } as authenticating), Ok Nothing ) ->
                     if polls <= 1 then
                         ( { model | openai = Refused "The code expired." }, Cmd.none )
 
                     else
                         ( { model | openai = Authenticating { authenticating | polls = polls - 1 } }, wait code )
 
-                _ ->
-                    ( model, Cmd.none )
+                ( Authenticating _, Ok (Just grant) ) ->
+                    ( { model | openai = Exchanging }, ask GotSession (Codex.exchange grant) )
 
-        Polled (Ok (Just grant)) ->
-            ( { model | openai = Exchanging }, ask GotSession (Codex.exchange grant) )
-
-        GotSession (Ok session) ->
-            ( { model | openai = Fetching session }
-            , Cmd.batch
-                [ InteropPorts.fromElm (Interop.WriteLocalStorage { key = keys.session, value = Just (Codex.encode session) })
-                , ask GotModels (Codex.models session)
-                ]
-            )
-
-        GotModels (Ok models) ->
-            case ( model.openai, List.filter (\{ slug } -> Just slug == model.preference.model) models ++ models ) of
-                ( Fetching session, chosen :: _ ) ->
-                    ( { model | openai = SignedIn { session = session, models = models, model = chosen, effort = level model.preference.effort chosen, fast = model.preference.fast } }, Cmd.none )
-
-                ( Fetching _, [] ) ->
-                    ( { model | openai = Refused "No models to pick." }, Cmd.none )
+                ( Authenticating _, Err error ) ->
+                    ( { model | openai = Refused error }, Cmd.none )
 
                 _ ->
                     ( model, Cmd.none )
 
-        GotCode (Err error) ->
-            ( { model | openai = Refused error }, Cmd.none )
+        GotSession result ->
+            case ( model.openai, result ) of
+                ( Exchanging, Ok session ) ->
+                    ( { model | openai = Fetching session }
+                    , Cmd.batch
+                        [ InteropPorts.fromElm (Interop.WriteLocalStorage { key = keys.session, value = Just (Codex.encode session) })
+                        , ask GotModels (Codex.models session)
+                        ]
+                    )
 
-        Polled (Err error) ->
-            ( { model | openai = Refused error }, Cmd.none )
+                ( Exchanging, Err error ) ->
+                    ( { model | openai = Refused error }, Cmd.none )
 
-        GotSession (Err error) ->
-            ( { model | openai = Refused error }, Cmd.none )
+                _ ->
+                    ( model, Cmd.none )
 
-        GotModels (Err error) ->
-            ( { model | openai = Refused error }, Cmd.none )
+        GotModels result ->
+            case ( model.openai, result ) of
+                ( Fetching session, Ok models ) ->
+                    case List.filter (\{ slug } -> Just slug == model.preference.model) models ++ models of
+                        chosen :: _ ->
+                            ( { model | openai = SignedIn { session = session, models = models, model = chosen, effort = level model.preference.effort chosen, speed = model.preference.speed, assist = Resting } }, Cmd.none )
+
+                        [] ->
+                            ( { model | openai = Refused "No models to pick." }, Cmd.none )
+
+                ( Fetching _, Err error ) ->
+                    ( { model | openai = Refused error }, Cmd.none )
+
+                _ ->
+                    ( model, Cmd.none )
+
+        Restored stored now ->
+            case ( model.openai, Codex.decode now stored ) of
+                ( SignedOut, Ok session ) ->
+                    ( { model | openai = Fetching session }, ask GotModels (Codex.models session) )
+
+                _ ->
+                    ( model, Cmd.none )
 
         ModelPicked picked ->
             choose (\chosen -> { chosen | model = picked, effort = level chosen.effort picked }) model
@@ -808,7 +977,19 @@ update msg model =
             choose (\chosen -> { chosen | effort = Just picked }) model
 
         FastPressed ->
-            choose (\chosen -> { chosen | fast = not chosen.fast }) model
+            choose
+                (\chosen ->
+                    { chosen
+                        | speed =
+                            case chosen.speed of
+                                Codex.Standard ->
+                                    Codex.Fast
+
+                                Codex.Fast ->
+                                    Codex.Standard
+                    }
+                )
+                model
 
         LogoutPressed ->
             ( { model | openai = SignedOut }
@@ -816,7 +997,7 @@ update msg model =
             )
 
         GotInterop (Ok (Interop.AcquireGpuOk { gpu })) ->
-            ( { model | rendered = model.code, gpu = Acquired { handle = gpu, pipeline = Nothing, uniforms = [], bindings = [], error = Nothing } }
+            ( { model | gpu = Acquired { handle = gpu, rendered = Nothing, draft = Checking } }
             , compile gpu model.code
             )
 
@@ -824,21 +1005,21 @@ update msg model =
             ( { model | gpu = Unavailable error }, Cmd.none )
 
         GotInterop (Ok (Interop.CompileShaderOk { pipeline, code })) ->
-            case model.gpu of
-                Acquired acquired ->
+            case ( model.gpu, code == model.code ) of
+                ( Acquired acquired, True ) ->
                     let
-                        checked =
-                            if code == model.code then
-                                { acquired | error = Nothing }
-
-                            else
-                                acquired
+                        shown =
+                            settle { model | gpu = Acquired { acquired | rendered = Just (render code pipeline), draft = Valid pipeline } }
                     in
-                    if code == model.rendered then
-                        settle { model | gpu = Acquired { checked | pipeline = Just pipeline, uniforms = Uniform.parse code, bindings = Uniform.bindings code } }
+                    case ( acquired.rendered, acquired.draft ) of
+                        ( Nothing, _ ) ->
+                            shown
 
-                    else
-                        ( { model | gpu = Acquired checked }, Cmd.none )
+                        ( _, Rendering ) ->
+                            shown
+
+                        _ ->
+                            ( { model | gpu = Acquired { acquired | draft = Valid pipeline } }, Cmd.none )
 
                 _ ->
                     ( model, Cmd.none )
@@ -846,7 +1027,7 @@ update msg model =
         GotInterop (Ok (Interop.CompileShaderErr { code, error })) ->
             case ( model.gpu, code == model.code ) of
                 ( Acquired acquired, True ) ->
-                    ( { model | gpu = Acquired { acquired | error = Just error } }, Cmd.none )
+                    ( { model | gpu = Acquired { acquired | draft = Invalid error } }, Cmd.none )
 
                 _ ->
                     ( model, Cmd.none )
@@ -859,79 +1040,49 @@ update msg model =
             case kind of
                 Interop.Cam ->
                     let
-                        ( closed, action ) =
-                            sync False model.cam
+                        ( input, action ) =
+                            listed devices model.cam
 
                         ( settled, cmd ) =
-                            settle { model | cam = { closed | device = next closed.device devices, devices = devices } }
+                            settle { model | cam = input }
                     in
                     ( settled, Cmd.batch [ camCmd action, cmd ] )
 
                 Interop.Mic ->
                     let
-                        ( closed, action ) =
-                            sync False model.mic
+                        ( input, action ) =
+                            listed devices model.mic
 
                         ( settled, cmd ) =
-                            settle { model | mic = { closed | device = next closed.device devices, devices = devices } }
+                            settle { model | mic = input }
                     in
                     ( settled, Cmd.batch [ micCmd action, cmd ] )
 
         GotInterop (Ok (Interop.ListDevicesErr { kind, error })) ->
             case kind of
                 Interop.Cam ->
-                    ( { model | cam = fail error model.cam }, Cmd.none )
+                    ( { model | cam = Unlisted error }, camCmd (drop (stream model.cam)) )
 
                 Interop.Mic ->
-                    ( { model | mic = fail error model.mic }, Cmd.none )
+                    ( { model | mic = Unlisted error }, micCmd (drop (stream model.mic)) )
 
         GotInterop (Ok (Interop.AcquireCamOk { device, cam })) ->
-            let
-                input =
-                    model.cam
-            in
-            case ( input.stream, input.device == Just device ) of
-                ( Opening, True ) ->
-                    ( { model | cam = { input | stream = Open cam } }, Cmd.none )
-
-                _ ->
-                    ( model, camCmd (Release cam) )
+            Tuple.mapBoth (\input -> { model | cam = input }) camCmd (opened device cam model.cam)
 
         GotInterop (Ok (Interop.AcquireCamErr { device, error })) ->
-            let
-                input =
-                    model.cam
-            in
-            case ( input.stream, input.device == Just device ) of
-                ( Opening, True ) ->
-                    ( { model | cam = { input | stream = Failed error } }, Cmd.none )
+            ( { model | cam = refused device error model.cam }, Cmd.none )
 
-                _ ->
-                    ( model, Cmd.none )
+        GotInterop (Ok (Interop.CamLost { device })) ->
+            Tuple.mapBoth (\input -> { model | cam = input }) camCmd (lost device model.cam)
 
         GotInterop (Ok (Interop.AcquireMicOk { device, mic })) ->
-            let
-                input =
-                    model.mic
-            in
-            case ( input.stream, input.device == Just device ) of
-                ( Opening, True ) ->
-                    ( { model | mic = { input | stream = Open mic } }, Cmd.none )
-
-                _ ->
-                    ( model, micCmd (Release mic) )
+            Tuple.mapBoth (\input -> { model | mic = input }) micCmd (opened device mic model.mic)
 
         GotInterop (Ok (Interop.AcquireMicErr { device, error })) ->
-            let
-                input =
-                    model.mic
-            in
-            case ( input.stream, input.device == Just device ) of
-                ( Opening, True ) ->
-                    ( { model | mic = { input | stream = Failed error } }, Cmd.none )
+            ( { model | mic = refused device error model.mic }, Cmd.none )
 
-                _ ->
-                    ( model, Cmd.none )
+        GotInterop (Ok (Interop.MicLost { device })) ->
+            Tuple.mapBoth (\input -> { model | mic = input }) micCmd (lost device model.mic)
 
         GotInterop (Ok (Interop.AcquireTabOk shared)) ->
             case model.tab of
@@ -966,13 +1117,16 @@ update msg model =
                     _ ->
                         ( model, Cmd.none )
 
-            else
-                case ( model.openai, Maybe.map Codex.decode stored.value ) of
-                    ( SignedOut, Just (Ok session) ) ->
-                        ( { model | openai = Fetching session }, ask GotModels (Codex.models session) )
+            else if stored.key == keys.session then
+                case stored.value of
+                    Just session ->
+                        ( model, Task.perform (Restored session) Time.now )
 
-                    _ ->
+                    Nothing ->
                         ( model, Cmd.none )
+
+            else
+                ( model, Cmd.none )
 
         GotInterop (Ok (Interop.ReadLocalStorageErr _)) ->
             ( model, Cmd.none )
@@ -984,15 +1138,10 @@ update msg model =
             ( model, Cmd.none )
 
         GotInterop (Ok Interop.CopyOk) ->
-            ( model, Cmd.none )
+            ( copied Copied model, Cmd.none )
 
         GotInterop (Ok (Interop.CopyErr _)) ->
-            case model.openai of
-                Authenticating authenticating ->
-                    ( { model | openai = Authenticating { authenticating | copied = False } }, Cmd.none )
-
-                _ ->
-                    ( model, Cmd.none )
+            ( copied Uncopied model, Cmd.none )
 
         GotInterop (Ok Interop.ReplaceTextOk) ->
             ( model, Cmd.none )
@@ -1022,6 +1171,41 @@ wait code =
     Task.perform (\_ -> PollDue) (Process.sleep (code.interval * 1000))
 
 
+assist : OpenAi -> Assist
+assist openai =
+    case openai of
+        SignedIn chosen ->
+            chosen.assist
+
+        _ ->
+            Resting
+
+
+assisted : Assist -> Model -> Model
+assisted changed model =
+    case model.openai of
+        SignedIn chosen ->
+            { model | openai = SignedIn { chosen | assist = changed } }
+
+        _ ->
+            model
+
+
+copied : Clipboard -> Model -> Model
+copied outcome model =
+    case model.openai of
+        Authenticating authenticating ->
+            case authenticating.clipboard of
+                Copying ->
+                    { model | openai = Authenticating { authenticating | clipboard = outcome } }
+
+                _ ->
+                    model
+
+        _ ->
+            model
+
+
 choose : (Chosen -> Chosen) -> Model -> ( Model, Cmd Msg )
 choose change model =
     case model.openai of
@@ -1030,7 +1214,7 @@ choose change model =
                 changed =
                     change chosen
             in
-            ( { model | openai = SignedIn changed }
+            ( { model | openai = SignedIn changed, preference = { model = Just changed.model.slug, effort = changed.effort, speed = changed.speed } }
             , InteropPorts.fromElm
                 (Interop.WriteLocalStorage
                     { key = keys.settings
@@ -1040,7 +1224,7 @@ choose change model =
                                 (Encode.object
                                     [ ( "model", Encode.string changed.model.slug )
                                     , ( "effort", Maybe.withDefault Encode.null (Maybe.map Encode.string changed.effort) )
-                                    , ( "fast", Encode.bool changed.fast )
+                                    , ( "fast", Encode.bool (changed.speed == Codex.Fast) )
                                     ]
                                 )
                             )
@@ -1057,7 +1241,18 @@ preference =
     Decode.map3 Preference
         (Decode.field "model" (Decode.nullable Decode.string))
         (Decode.field "effort" (Decode.nullable Decode.string))
-        (Decode.field "fast" Decode.bool)
+        (Decode.field "fast"
+            (Decode.map
+                (\fast ->
+                    if fast then
+                        Codex.Fast
+
+                    else
+                        Codex.Standard
+                )
+                Decode.bool
+            )
+        )
 
 
 level : Maybe String -> Codex.Model -> Maybe String
@@ -1068,46 +1263,27 @@ level current picked =
 applicable : Model -> Bool
 applicable model =
     case model.gpu of
-        Acquired { error } ->
-            error == Nothing && model.code /= model.rendered
+        Acquired { rendered, draft } ->
+            case draft of
+                Checking ->
+                    Maybe.map .code rendered /= Just model.code
+
+                Valid _ ->
+                    Maybe.map .code rendered /= Just model.code
+
+                Rendering ->
+                    False
+
+                Invalid _ ->
+                    False
 
         _ ->
             False
 
 
-next : Maybe String -> List { id : String, label : String } -> Maybe String
-next current devices =
-    case ( current, devices ) of
-        ( _, [] ) ->
-            Nothing
-
-        ( Nothing, first :: _ ) ->
-            Just first.id
-
-        ( Just id, first :: rest ) ->
-            if first.id == id then
-                Maybe.map .id (List.head rest)
-
-            else
-                next current rest
-
-
-fail : String -> Input -> Input
-fail error input =
-    case input.stream of
-        Open _ ->
-            input
-
-        Opening ->
-            input
-
-        _ ->
-            { input | stream = Failed error }
-
-
 open : Stream handle -> Maybe handle
-open stream =
-    case stream of
+open flow =
+    case flow of
         Open handle ->
             Just handle
 
@@ -1115,13 +1291,13 @@ open stream =
             Nothing
 
 
-audio : Uniform.Source -> Int -> Maybe Decode.Value -> List Uniform.Uniform -> List { offset : Int, audio : Decode.Value }
-audio wanted size stream uniforms =
-    case stream of
+audio : Uniform.Source -> Maybe (Interop.Handle Interop.Mic) -> List Uniform.Uniform -> List { offset : Int, audio : Interop.Handle Interop.Mic }
+audio wanted heard uniforms =
+    case heard of
         Just handle ->
             List.filterMap
-                (\{ offset, count, source } ->
-                    if source == wanted && count >= size then
+                (\{ offset, source } ->
+                    if source == wanted then
                         Just { offset = offset, audio = handle }
 
                     else
@@ -1142,8 +1318,9 @@ subscriptions model =
     Sub.batch
         [ Sub.map GotInterop InteropPorts.toElm
         , Browser.Events.onResize Resized
-        , Browser.Events.onKeyDown (Decode.oneOf [ rightOption True, cycle, hide ])
-        , Browser.Events.onKeyUp (rightOption False)
+        , Browser.Events.onKeyDown (Decode.oneOf [ rightOption Held, cycle, hide ])
+        , Browser.Events.onKeyUp (rightOption Released)
+        , Browser.Events.onVisibilityChange (\_ -> OptionChanged Released)
         , Browser.Events.onMouseMove (Decode.map2 MouseMoved (Decode.field "clientX" Decode.float) (Decode.field "clientY" Decode.float))
         , case model.gpu of
             Acquired _ ->
@@ -1161,8 +1338,19 @@ subscriptions model =
 view : Model -> Html Msg
 view model =
     div [ class "dark fixed inset-0 flex flex-col bg-black font-mono text-white" ]
-        [ canvas [ id "canvas", width model.width, height model.height, class "absolute inset-0 size-full" ] []
-        , div [ class "relative flex-1 overflow-auto bg-black/40", classList [ ( "invisible", model.hidden ) ] ]
+        [ canvas
+            (id "canvas"
+                :: class "absolute inset-0 size-full"
+                :: (case model.viewport of
+                        Just viewport ->
+                            [ width viewport.width, height viewport.height ]
+
+                        Nothing ->
+                            []
+                   )
+            )
+            []
+        , div [ class "relative flex-1 overflow-auto bg-black/40", classList [ ( "invisible", model.editor == Covered ) ] ]
             [ div [ class "grid min-h-full grid-cols-1 text-sm break-words" ]
                 [ Html.Lazy.lazy highlight model.code
                 , textarea
@@ -1187,7 +1375,7 @@ view model =
 
             _ ->
                 text ""
-        , case model.assist of
+        , case assist model.openai of
             Proposed { base, plan } ->
                 review (base == model.code) plan
 
@@ -1212,7 +1400,7 @@ view model =
                 , share (usage model.gpu).tab model.tab
                 ]
             , div [ class "flex shrink-0 items-center gap-0.5" ]
-                [ provider model.assist model.openai
+                [ provider model.openai
                 , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
                 , button
                     (Button.toAttributes (Button.new |> Button.ghost |> Button.extraSmall)
@@ -1302,8 +1490,8 @@ review current plan =
         ]
 
 
-provider : Assist -> OpenAi -> Html Msg
-provider assist openai =
+provider : OpenAi -> Html Msg
+provider openai =
     let
         logo =
             Phosphor.openAiLogo Phosphor.Regular |> Phosphor.withClass "size-4" |> Phosphor.toHtml []
@@ -1314,7 +1502,7 @@ provider assist openai =
         busy words =
             plain words |> Button.startIcon (Spinner.view [ class "size-3.5!" ]) |> Button.toHtml [ class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!", disabled True ]
     in
-    case ( assist, openai ) of
+    case ( assist openai, openai ) of
         ( Asking _, SignedIn _ ) ->
             plain "Generating"
                 |> Button.startIcon (Spinner.view [ class "size-3.5!" ])
@@ -1334,12 +1522,16 @@ provider assist openai =
                 Linking code ->
                     plain code.user |> Button.startIcon logo |> Button.toAnchor [ class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!", href Codex.verification, target "_blank", rel "noreferrer", onClick CodePressed ]
 
-                Authenticating { code, copied } ->
-                    if copied then
-                        busy "Authenticating"
+                Authenticating { code, clipboard } ->
+                    case clipboard of
+                        Uncopied ->
+                            busy ("Authenticating " ++ code.user)
 
-                    else
-                        busy ("Authenticating " ++ code.user)
+                        Copying ->
+                            busy "Authenticating"
+
+                        Copied ->
+                            busy "Authenticating"
 
                 Exchanging ->
                     busy "Authenticating"
@@ -1347,7 +1539,7 @@ provider assist openai =
                 Fetching _ ->
                     busy "Fetching models"
 
-                SignedIn { models, model, effort, fast } ->
+                SignedIn { models, model, effort, speed } ->
                     DropdownMenu.new
                         |> DropdownMenu.id "openai"
                         |> DropdownMenu.trigger (class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!" :: (Button.new |> Button.ghost |> Button.extraSmall |> Button.toAttributes))
@@ -1370,11 +1562,12 @@ provider assist openai =
                                         ]
                                         (List.map (\option -> DropdownMenu.radioItem (Just option == effort) [ onClick (EffortPicked option) ] [ span [ class "capitalize" ] [ text option ] ]) model.efforts)
                                     ]
-                                , [ if model.fast then
-                                        DropdownMenu.checkboxItem fast [ onClick FastPressed ] [ text "Fast mode" ]
+                                , [ case model.fastest of
+                                        Codex.Fast ->
+                                            DropdownMenu.checkboxItem (speed == Codex.Fast) [ onClick FastPressed ] [ text "Fast mode" ]
 
-                                    else
-                                        DropdownMenu.checkboxItem False [] [ text "Fast mode" ] |> DropdownMenu.disabled
+                                        Codex.Standard ->
+                                            DropdownMenu.checkboxItem False [] [ text "Fast mode" ] |> DropdownMenu.disabled
                                   , DropdownMenu.separator
                                   , DropdownMenu.item [ onClick LogoutPressed ] [ Phosphor.signOut Phosphor.Regular |> Phosphor.toHtml [], text "Logout" ]
                                         |> DropdownMenu.destructive
@@ -1386,32 +1579,22 @@ provider assist openai =
                         |> DropdownMenu.toHtml [ class "bg-black!" ]
 
 
-toggle : Phosphor.Icon -> Phosphor.Icon -> String -> Msg -> Bool -> Input -> Html Msg
+toggle : Phosphor.Icon -> Phosphor.Icon -> String -> Msg -> Bool -> Input handle -> Html Msg
 toggle on off name pressed used input =
     let
         chosen =
-            List.indexedMap Tuple.pair input.devices
-                |> List.filter (\( _, device ) -> Just device.id == input.device)
-                |> List.head
+            case input of
+                Picked { place, device } ->
+                    Just ( place, device.label )
+
+                _ ->
+                    Nothing
     in
     button
         [ type_ "button"
         , class "flex h-6 items-center gap-1 rounded-sm px-1 tabular-nums outline-none hover:bg-muted"
-        , class
-            (case ( used, input.stream ) of
-                ( True, Closed ) ->
-                    "animate-pulse text-yellow-400"
-
-                ( _, Open _ ) ->
-                    "text-green-400"
-
-                ( _, Failed _ ) ->
-                    "text-red-400"
-
-                _ ->
-                    "hover:text-foreground"
-            )
-        , title (Maybe.withDefault ("no " ++ name) (Maybe.map (Tuple.second >> .label) chosen))
+        , class (tint (need used (stream input)))
+        , title (Maybe.withDefault ("no " ++ name) (Maybe.map Tuple.second chosen))
         , onClick pressed
         ]
         [ (case chosen of
@@ -1424,38 +1607,71 @@ toggle on off name pressed used input =
             Phosphor.Regular
             |> Phosphor.withClass "size-4"
             |> Phosphor.toHtml []
-        , text (String.fromInt (Maybe.withDefault 0 (Maybe.map (Tuple.first >> (+) 1) chosen)))
+        , text (String.fromInt (Maybe.withDefault 0 (Maybe.map Tuple.first chosen)))
         ]
 
 
+type Need
+    = Idle
+    | Missing
+    | Pending
+    | Live
+    | Dead
+
+
+need : Bool -> Stream handle -> Need
+need used flow =
+    case ( flow, used ) of
+        ( Open _, _ ) ->
+            Live
+
+        ( Failed _, _ ) ->
+            Dead
+
+        ( Opening, _ ) ->
+            Pending
+
+        ( Closed, True ) ->
+            Missing
+
+        ( Closed, False ) ->
+            Idle
+
+
+tint : Need -> String
+tint wanted =
+    case wanted of
+        Missing ->
+            "animate-pulse text-yellow-400"
+
+        Live ->
+            "text-green-400"
+
+        Dead ->
+            "text-red-400"
+
+        Idle ->
+            "hover:text-foreground"
+
+        Pending ->
+            "hover:text-foreground"
+
+
 share : Bool -> Stream handle -> Html Msg
-share used stream =
+share used flow =
     button
         [ type_ "button"
         , class "flex h-6 items-center rounded-sm px-1 outline-none hover:bg-muted disabled:pointer-events-none disabled:opacity-50"
-        , class
-            (case ( used, stream ) of
-                ( True, Closed ) ->
-                    "animate-pulse text-yellow-400"
-
-                ( _, Open _ ) ->
-                    "text-green-400"
-
-                ( _, Failed _ ) ->
-                    "text-red-400"
-
-                _ ->
-                    "hover:text-foreground"
-            )
+        , class (tint (need used flow))
         , title
-            (case stream of
+            (case flow of
                 Open _ ->
                     "stop sharing the tab"
 
                 _ ->
                     "share a tab"
             )
-        , disabled (not used && open stream == Nothing)
+        , disabled (not used && open flow == Nothing)
         , onClick SharePressed
         ]
         [ Phosphor.browsers Phosphor.Regular |> Phosphor.withClass "size-4" |> Phosphor.toHtml [] ]
@@ -1500,7 +1716,7 @@ keydown =
             )
 
 
-rightOption : Bool -> Decode.Decoder Msg
+rightOption : Modifier -> Decode.Decoder Msg
 rightOption held =
     Decode.field "code" Decode.string
         |> Decode.andThen
@@ -1573,7 +1789,7 @@ type Status
 
 status : Model -> Status
 status model =
-    case ( model.assist, health model ) of
+    case ( assist model.openai, health model ) of
         ( Declined message, _ ) ->
             Broken ("openai: " ++ message)
 
@@ -1596,16 +1812,16 @@ health model =
         Unavailable error ->
             Broken ("webgpu unavailable: " ++ error)
 
-        Acquired { pipeline, error } ->
-            case ( error, pipeline ) of
-                ( Just message, _ ) ->
+        Acquired { rendered, draft } ->
+            case ( draft, rendered ) of
+                ( Invalid message, _ ) ->
                     Broken message
 
-                ( Nothing, Nothing ) ->
+                ( _, Nothing ) ->
                     Busy "compiling…"
 
-                ( Nothing, Just _ ) ->
-                    case ( ( model.cam.stream, model.mic.stream ), model.tab, model.openai ) of
+                ( _, Just _ ) ->
+                    case ( ( stream model.cam, stream model.mic ), model.tab, model.openai ) of
                         ( ( Failed message, _ ), _, _ ) ->
                             Broken ("cam: " ++ message)
 
@@ -1623,7 +1839,7 @@ health model =
                                 used =
                                     usage model.gpu
                             in
-                            case List.filterMap identity [ pending "camera" used.cam model.cam.stream, pending "microphone" used.mic model.mic.stream, pending "tab" used.tab model.tab, silent used.sound model.tab ] of
+                            case List.filterMap identity [ pending "camera" (need used.cam (stream model.cam)), pending "microphone" (need used.mic (stream model.mic)), pending "tab" (need used.tab model.tab), silent used.sound model.tab ] of
                                 [] ->
                                     Ready
 
@@ -1631,32 +1847,35 @@ health model =
                                     Busy (String.join ", " hints)
 
 
-silent : Bool -> Stream { handle : Decode.Value, audio : Bool } -> Maybe String
-silent used stream =
-    case ( used, stream ) of
+silent : Bool -> Stream { handle : Interop.Handle Interop.Tab, audio : Interop.Sound } -> Maybe String
+silent used flow =
+    case ( used, flow ) of
         ( True, Open shared ) ->
-            if shared.audio then
-                Nothing
+            case shared.audio of
+                Interop.Audible ->
+                    Nothing
 
-            else
-                Just "tab shared without audio"
+                Interop.Silent ->
+                    Just "tab shared without audio"
 
         _ ->
             Nothing
 
 
-pending : String -> Bool -> Stream handle -> Maybe String
-pending name used stream =
-    case stream of
-        Opening ->
+pending : String -> Need -> Maybe String
+pending name wanted =
+    case wanted of
+        Pending ->
             Just ("opening " ++ name ++ "…")
 
-        Closed ->
-            if used then
-                Just ("pick a " ++ name)
+        Missing ->
+            Just ("pick a " ++ name)
 
-            else
-                Nothing
+        Idle ->
+            Nothing
 
-        _ ->
+        Live ->
+            Nothing
+
+        Dead ->
             Nothing

@@ -1,6 +1,7 @@
 module AssistTest exposing (suite)
 
 import Assist
+import Codex
 import Dict
 import Expect
 import Http
@@ -33,7 +34,7 @@ suite =
         , describe "ask"
             [ test "the request has the model, the effort, the tier, the prompt and the numbered code" <|
                 \_ ->
-                    (Assist.ask { session = session, model = "m", effort = Just "high", fast = True, prompt = "spin", code = "a\nb" }).body
+                    (Assist.ask { session = session, model = "m", effort = Just "high", speed = Codex.Fast, prompt = "spin", code = "a\nb" }).body
                         |> Decode.decodeString
                             (Decode.map5 (\model effort tier stream said -> ( ( model, effort, tier ), stream, said ))
                                 (Decode.field "model" Decode.string)
@@ -45,24 +46,24 @@ suite =
                         |> Expect.equal (Ok ( ( "m", "high", "priority" ), True, "Request:\nspin\n\nShader, each line after its number and a bar:\n1|a\n2|b" ))
             , test "without effort or fast mode neither is sent" <|
                 \_ ->
-                    (Assist.ask { session = session, model = "m", effort = Nothing, fast = False, prompt = "spin", code = "a" }).body
+                    (Assist.ask { session = session, model = "m", effort = Nothing, speed = Codex.Standard, prompt = "spin", code = "a" }).body
                         |> Decode.decodeString (Decode.keyValuePairs Decode.value)
                         |> Result.map (List.map Tuple.first >> List.filter (\key -> key == "reasoning" || key == "service_tier"))
                         |> Expect.equal (Ok [])
             , test "the patches come out of the stream's pieces of text" <|
                 \_ ->
                     ok (String.join "\n\n" [ "event: response.created\ndata: {\"type\":\"response.created\"}", "data: {\"type\":\"response.output_text.delta\",\"delta\":\"{\\\"patches\\\":[{\\\"start_line\\\":1,\\\"start_column\\\":2,\"}", "data: {\"type\":\"response.output_text.delta\",\"delta\":\"\\\"end_line\\\":3,\\\"end_column\\\":4,\\\"text\\\":\\\"x\\\"}]}\"}", "data: {\"type\":\"response.completed\"}", "" ])
-                        |> (Assist.ask { session = session, model = "m", effort = Nothing, fast = False, prompt = "", code = "" }).expect
+                        |> (Assist.ask { session = session, model = "m", effort = Nothing, speed = Codex.Standard, prompt = "", code = "" }).expect
                         |> Expect.equal (Ok [ { from = { line = 1, column = 2 }, to = { line = 3, column = 4 }, text = "x" } ])
             , test "a failed stream is an error with what the model said" <|
                 \_ ->
                     ok "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"No quota.\"}}}\n\n"
-                        |> (Assist.ask { session = session, model = "m", effort = Nothing, fast = False, prompt = "", code = "" }).expect
+                        |> (Assist.ask { session = session, model = "m", effort = Nothing, speed = Codex.Standard, prompt = "", code = "" }).expect
                         |> Expect.equal (Err "No quota.")
             , test "a refused request is an error with its status" <|
                 \_ ->
                     Http.BadStatus_ (metadata 401) "{\"detail\":\"Expired.\"}"
-                        |> (Assist.ask { session = session, model = "m", effort = Nothing, fast = False, prompt = "", code = "" }).expect
+                        |> (Assist.ask { session = session, model = "m", effort = Nothing, speed = Codex.Standard, prompt = "", code = "" }).expect
                         |> Expect.equal (Err "HTTP 401: Expired.")
             ]
         , describe "plan"

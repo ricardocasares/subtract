@@ -55,10 +55,15 @@ suite =
                     |> Expect.equal (Err True)
         , Test.test "a stored session reads back" <|
             \() ->
-                Codex.decode (Token.session 1893456000)
-                    |> Result.andThen (Codex.encode >> Codex.decode)
+                Codex.decode (Time.millisToPosix 0) (Token.session 1893456000)
+                    |> Result.andThen (Codex.encode >> Codex.decode (Time.millisToPosix 0))
                     |> Result.map (\{ access, account } -> ( access, account ))
                     |> Expect.equal (Ok ( Token.access 1893456000, "account" ))
+        , Test.test "a stored session past its end is an error" <|
+            \() ->
+                Codex.decode (Time.millisToPosix 1893456000000) (Token.session 1893456000)
+                    |> Result.map .account
+                    |> Expect.equal (Err "the session expired")
         , Test.test "models are asked for with the session" <|
             \() ->
                 (Codex.models session).headers
@@ -74,9 +79,9 @@ suite =
                     |> (Codex.models session).expect
                     |> Expect.equal
                         (Ok
-                            [ { slug = "a", name = "A", efforts = [ "low", "medium" ], effort = Just "medium", fast = True }
-                            , { slug = "b", name = "B", efforts = [], effort = Nothing, fast = True }
-                            , { slug = "c", name = "C", efforts = [ "high" ], effort = Nothing, fast = False }
+                            [ { slug = "a", name = "A", efforts = [ "low", "medium" ], effort = Just "medium", fastest = Codex.Fast }
+                            , { slug = "b", name = "B", efforts = [], effort = Nothing, fastest = Codex.Fast }
+                            , { slug = "c", name = "C", efforts = [ "high" ], effort = Nothing, fastest = Codex.Standard }
                             ]
                         )
         ]

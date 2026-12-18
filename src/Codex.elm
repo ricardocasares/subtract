@@ -1,5 +1,5 @@
 module Codex exposing
-    ( Request, Code, Grant, Session, Model
+    ( Request, Code, Grant, Session, Model, Speed(..)
     , askCode, poll, exchange, models
     , verification, encode, decode, expect
     )
@@ -9,7 +9,7 @@ browser: OpenAI gives a code, the user enters it at `verification`, and the
 app polls until they have. Requests go through the dev server's proxy
 (`/openai/auth` and `/openai/chatgpt`, in `vite.config.ts`).
 
-@docs Request, Code, Grant, Session, Model
+@docs Request, Code, Grant, Session, Model, Speed
 @docs askCode, poll, exchange, models
 @docs verification, encode, decode, expect
 
@@ -62,15 +62,22 @@ type alias Session =
 
 
 {-| One the user can pick. `efforts` is how hard it can think, with `effort`
-the one it thinks at when not told. `fast` is whether it has the fast tier.
+the one it thinks at when not told. `fastest` is `Fast` when it has the fast tier.
 -}
 type alias Model =
     { slug : String
     , name : String
     , efforts : List String
     , effort : Maybe String
-    , fast : Bool
+    , fastest : Speed
     }
+
+
+{-| `Fast` asks for the fast tier, on a model that has it.
+-}
+type Speed
+    = Standard
+    | Fast
 
 
 {-| The Codex CLI's.
@@ -193,7 +200,19 @@ listed =
         )
         (Decode.field "priority" Decode.int)
         (Decode.field "visibility" Decode.string)
-        (Decode.map6 (\slug name efforts effort tiers speeds -> Model slug name efforts effort (List.member "priority" tiers || List.member "fast" speeds))
+        (Decode.map6
+            (\slug name efforts effort tiers speeds ->
+                Model slug
+                    name
+                    efforts
+                    effort
+                    (if List.member "priority" tiers || List.member "fast" speeds then
+                        Fast
+
+                     else
+                        Standard
+                    )
+            )
             (Decode.field "slug" Decode.string)
             (Decode.field "display_name" Decode.string)
             (Decode.field "supported_reasoning_levels" (Decode.list (Decode.field "effort" Decode.string)))
@@ -249,14 +268,22 @@ encode stored =
     Encode.encode 0 (Encode.object [ ( "access", Encode.string stored.access ), ( "refresh", Encode.string stored.refresh ) ])
 
 
-decode : String -> Result String Session
-decode stored =
+decode : Time.Posix -> String -> Result String Session
+decode now stored =
     Decode.decodeString
         (Decode.map2 Tuple.pair (Decode.field "access" Decode.string) (Decode.field "refresh" Decode.string)
             |> Decode.andThen (\( access, token ) -> session access token)
         )
         stored
         |> Result.mapError Decode.errorToString
+        |> Result.andThen
+            (\restored ->
+                if Time.posixToMillis restored.expires > Time.posixToMillis now then
+                    Ok restored
+
+                else
+                    Err "the session expired"
+            )
 
 
 {-| The body of a 2xx, else what OpenAI said went wrong.

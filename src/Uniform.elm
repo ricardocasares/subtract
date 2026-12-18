@@ -109,11 +109,11 @@ line text state =
                                 in
                                 { offset = Just (start + count * 4)
                                 , uniforms =
-                                    case List.head (List.filterMap source (String.words (String.concat comment))) of
-                                        Just found ->
+                                    case List.filter (\found -> count >= size found) (List.filterMap source (String.words (String.concat comment))) of
+                                        found :: _ ->
                                             { offset = start, scalar = scalar, count = count, source = found } :: state.uniforms
 
-                                        Nothing ->
+                                        [] ->
                                             state.uniforms
                                 }
 
@@ -166,6 +166,31 @@ shape kind =
             _ ->
                 Nothing
         )
+
+
+size : Source -> Int
+size found =
+    case found of
+        Mouse ->
+            1
+
+        Resolution ->
+            1
+
+        Time ->
+            1
+
+        MicVolume ->
+            1
+
+        MicBands ->
+            3
+
+        TabVolume ->
+            1
+
+        TabBands ->
+            3
 
 
 source : String -> Maybe Source

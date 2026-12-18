@@ -268,14 +268,23 @@ subscribe(async (msg) => {
 
       try {
         const video = document.createElement("video");
-
-        video.muted = true;
-        video.playsInline = true;
-        video.srcObject = await navigator.mediaDevices.getUserMedia({
+        const stream = await navigator.mediaDevices.getUserMedia({
           video: { deviceId: { exact: device } },
         });
 
+        video.muted = true;
+        video.playsInline = true;
+        video.srcObject = stream;
+
         await video.play();
+
+        stream
+          .getTracks()
+          .forEach((track) =>
+            track.addEventListener("ended", () =>
+              send({ tag: "CamLost", device }),
+            ),
+          );
 
         return send({
           tag: "AcquireCamOk",
@@ -308,6 +317,14 @@ subscribe(async (msg) => {
         const analyser = context.createAnalyser();
 
         context.createMediaStreamSource(stream).connect(analyser);
+
+        stream
+          .getTracks()
+          .forEach((track) =>
+            track.addEventListener("ended", () =>
+              send({ tag: "MicLost", device }),
+            ),
+          );
 
         const mic: Mic = { stream, context, analyser };
 

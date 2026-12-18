@@ -121,7 +121,6 @@ fn brightness(pixel: vec2f) -> f32 {
 fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let person = smoothstep(0.35, 0.45, brightness(position.xy));
     let cell = floor(position.xy / 12) * 12 + 6;
-    let dots = step(length(position.xy - cell), 6 * sqrt(1 - brightness(cell)));
 
     let point = (position.xy - vec2f(u.mouse)) / u.resolution.y;
     let spread = 0.09 + 0.5 * u.volume;
@@ -129,9 +128,10 @@ fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let m = circle(point, orbit(u.time + 2.0944, spread), u.bands.y);
     let y = circle(point, orbit(u.time + 4.1888, spread), u.bands.z);
 
-    let ink = mix(vec3f(1), vec3f(0, 1, 1), c) * mix(vec3f(1), vec3f(1, 0, 1), m) * mix(vec3f(1), vec3f(1, 1, 0), y) * (1 - 0.75 * person * dots);
+    let ink = mix(vec3f(1), vec3f(0, 1, 1), c) * mix(vec3f(1), vec3f(1, 0, 1), m) * mix(vec3f(1), vec3f(1, 1, 0), y);
     let paper = max(person, max(c, max(m, y)));
-    return vec4f(ink * paper, 1);
+    let dots = step(length(position.xy - cell), 6 * sqrt(abs(paper - brightness(cell))));
+    return vec4f(ink * abs(paper - dots), 1);
 }
 """
 

@@ -172,7 +172,6 @@ fn orbit(angle: f32, radius: f32) -> vec2f {
     return radius * vec2f(cos(angle), sin(angle));
 }
 
-// a ray of light hits the current prisma we have and the light decomposes when leaving it, the ray hits it from different angles every 3 seconds
 fn circle(point: vec2f, center: vec2f, level: f32) -> f32 {
     return step(length(point - center), 0.15 + 0.3 * level);
 }

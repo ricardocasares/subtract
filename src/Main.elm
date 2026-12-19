@@ -1633,10 +1633,10 @@ shortcuts help =
                         ]
                     )
                     [ ( ( "⌘", [ "↵" ] ), "Render the shader" )
-                    , ( ( "⌥", [ "↵" ] ), "Ask Open AI to do what the comment under the caret says, or cancel it" )
+                    , ( ( "⌥", [ "↵" ] ), "Ask Open AI about the comment, or cancel" )
                     , ( ( "⇥", [] ), "Indent the selected lines" )
                     , ( ( "⇧", [ "⇥" ] ), "Outdent the selected lines" )
-                    , ( ( "⌘", [ "D" ] ), "Select the word under the caret, then its next occurrence, to edit them together" )
+                    , ( ( "⌘", [ "D" ] ), "Select the word, then its next occurrence" )
                     , ( ( "⌘", [ "E" ] ), "Hide or show the editor" )
                     , ( ( "⌘", [ "K" ] ), "Show these shortcuts" )
                     , ( ( "Right ⌥", [ "C" ] ), "Switch to the next camera" )

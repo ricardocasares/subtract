@@ -1,4 +1,4 @@
-module Main exposing (Model, Msg(..), init, main, update, view)
+module Main exposing (Cursors, Editor, Gpu, Help, Input, Marks, Model, Msg(..), OpenAi, Preference, Stream, Tap, Trap, init, main, update, view)
 
 import Assist
 import Browser
@@ -766,7 +766,7 @@ type Msg
     | CaretMoved
     | SelectionChanged Int
     | OccurrencePressed { value : String, start : Int, end : Int }
-    | Revealed (Result Browser.Dom.Error ())
+    | Revealed
     | RenderPressed
     | TabPressed Indent.Edit
     | CommentPressed Indent.Edit
@@ -788,7 +788,7 @@ type Msg
     | RevertPressed
     | ResetPressed
     | ResetReady { code : String, caret : Int }
-    | EditorFocused (Result Browser.Dom.Error ())
+    | EditorFocused
     | HelpPressed
     | HelpDismissed
     | OpenAiPressed
@@ -898,14 +898,15 @@ update msg model =
 
                 edit =
                     Cursor.edit input value { start = start, end = end } others
-
-                marks =
-                    { code = edit.code, primary = edit.primary, others = edit.others }
             in
             ( if List.isEmpty others then
                 model
 
               else
+                let
+                    marks =
+                        { code = edit.code, primary = edit.primary, others = edit.others }
+                in
                 { model | cursors = Multiple marks, history = List.take 100 (marks :: model.history) }
             , InteropPorts.fromElm (Interop.ReplaceText { id = "editor", from = edit.from, to = edit.to, text = edit.text, start = edit.primary.start, end = edit.primary.end })
             )
@@ -943,7 +944,7 @@ update msg model =
                     _ ->
                         ( model, Cmd.none )
 
-        Revealed _ ->
+        Revealed ->
             ( model, Cmd.none )
 
         TabPressed { from, to, text, start, end } ->
@@ -1157,7 +1158,7 @@ update msg model =
                     ( { model | editor = Covered }, Cmd.none )
 
                 Covered ->
-                    ( { model | editor = Shown }, Task.attempt EditorFocused (Browser.Dom.focus "editor") )
+                    ( { model | editor = Shown }, Task.attempt (\_ -> EditorFocused) (Browser.Dom.focus "editor") )
 
         RevertPressed ->
             replace { code = model.good, caret = min model.caret (String.length model.good) } model
@@ -1173,7 +1174,7 @@ update msg model =
                 ]
             )
 
-        EditorFocused _ ->
+        EditorFocused ->
             ( model, Cmd.none )
 
         HelpPressed ->
@@ -1566,7 +1567,7 @@ reveal key =
         (Browser.Dom.getElement "scroller")
         (Browser.Dom.getViewportOf "scroller")
         |> Task.andThen identity
-        |> Task.attempt Revealed
+        |> Task.attempt (\_ -> Revealed)
 
 
 ask : (Result String a -> Msg) -> Codex.Request a -> Cmd Msg
@@ -2025,31 +2026,31 @@ gutter faults good code =
 
 squiggles : List Interop.Fault -> String -> Html msg
 squiggles faults code =
-    let
-        wavy =
-            "underline decoration-red-400 decoration-wavy [text-decoration-skip-ink:none]"
-
-        ( last, drawn ) =
-            List.foldl
-                (\{ start, end } ( upto, nodes ) ->
-                    ( max upto end
-                    , (if start == end then
-                        span [ class "relative" ] [ span [ class "absolute top-0 left-0", class wavy ] [ text "\u{00A0}" ] ]
-
-                       else
-                        span [ class wavy ] [ text (String.slice (max upto start) (max upto end) code) ]
-                      )
-                        :: text (String.slice upto (max upto start) code)
-                        :: nodes
-                    )
-                )
-                ( 0, [] )
-                (List.sortBy .start faults)
-    in
     if List.isEmpty faults then
         text ""
 
     else
+        let
+            wavy =
+                "underline decoration-red-400 decoration-wavy [text-decoration-skip-ink:none]"
+
+            ( last, drawn ) =
+                List.foldl
+                    (\{ start, end } ( upto, nodes ) ->
+                        ( max upto end
+                        , (if start == end then
+                            span [ class "relative" ] [ span [ class "absolute top-0 left-0", class wavy ] [ text "\u{00A0}" ] ]
+
+                           else
+                            span [ class wavy ] [ text (String.slice (max upto start) (max upto end) code) ]
+                          )
+                            :: text (String.slice upto (max upto start) code)
+                            :: nodes
+                        )
+                    )
+                    ( 0, [] )
+                    (List.sortBy .start faults)
+        in
         pre [ class "pointer-events-none col-start-1 row-start-1 py-4 pr-4 pl-16 whitespace-pre-wrap text-transparent", attribute "aria-hidden" "true" ]
             (List.reverse (text (String.dropLeft last code) :: drawn))
 
@@ -2121,9 +2122,6 @@ highlight code =
 provider : OpenAi -> Html Msg
 provider openai =
     let
-        logo =
-            Phosphor.openAiLogo Phosphor.Regular |> Phosphor.withClass "size-4" |> Phosphor.toHtml []
-
         plain words =
             Button.new |> Button.text words |> Button.ghost |> Button.extraSmall
 
@@ -2138,6 +2136,10 @@ provider openai =
                 |> tip "Cancel" (Just ( "⌥", [ "↵" ] ))
 
         _ ->
+            let
+                logo =
+                    Phosphor.openAiLogo Phosphor.Regular |> Phosphor.withClass "size-4" |> Phosphor.toHtml []
+            in
             case openai of
                 SignedOut ->
                     plain "Open AI" |> Button.startIcon logo |> Button.toHtml [ class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!", onClick OpenAiPressed ] |> tip "Sign in to Open AI" Nothing

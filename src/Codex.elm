@@ -234,12 +234,6 @@ tokens =
 -}
 session : String -> String -> Decode.Decoder Session
 session access token =
-    let
-        claims =
-            Decode.map2 (Session access token)
-                (Decode.at [ "https://api.openai.com/auth", "chatgpt_account_id" ] Decode.string)
-                (Decode.field "exp" (Decode.map (\seconds -> Time.millisToPosix (seconds * 1000)) Decode.int))
-    in
     case String.split "." access of
         [ _, payload, _ ] ->
             case
@@ -247,6 +241,12 @@ session access token =
                     |> Maybe.andThen (\bytes -> Bytes.Decode.decode (Bytes.Decode.string (Bytes.width bytes)) bytes)
             of
                 Just json ->
+                    let
+                        claims =
+                            Decode.map2 (Session access token)
+                                (Decode.at [ "https://api.openai.com/auth", "chatgpt_account_id" ] Decode.string)
+                                (Decode.field "exp" (Decode.map (\seconds -> Time.millisToPosix (seconds * 1000)) Decode.int))
+                    in
                     case Decode.decodeString claims json of
                         Ok decoded ->
                             Decode.succeed decoded

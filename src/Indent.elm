@@ -22,7 +22,7 @@ tab back selection =
                     outdent
 
                  else
-                    (++) unit
+                    \line -> unit ++ line
                 )
             )
             selection
@@ -35,9 +35,6 @@ comment =
             let
                 filled =
                     List.filter (not << String.isEmpty << String.trim) lines
-
-                column =
-                    Maybe.withDefault 0 (List.minimum (List.map margin filled))
             in
             if List.isEmpty filled then
                 List.map (\line -> line ++ "// ") lines
@@ -46,6 +43,10 @@ comment =
                 List.map uncomment lines
 
             else
+                let
+                    column =
+                        Maybe.withDefault 0 (List.minimum (List.map margin filled))
+                in
                 List.map
                     (\line ->
                         if String.isEmpty (String.trim line) then

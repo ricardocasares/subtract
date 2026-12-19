@@ -46,28 +46,32 @@ comment caret code =
 
             else
                 Nothing
-
-        run =
-            List.foldr
-                (\line taken ->
-                    case ( taken.open, said line ) of
-                        ( True, Just words ) ->
-                            { taken | words = words :: taken.words }
-
-                        _ ->
-                            { taken | open = False }
-                )
-                { open = True, words = [] }
-                >> .words
-
-        above =
-            run (List.take at lines)
-
-        below =
-            List.reverse (run (List.reverse (List.drop at lines)))
     in
     Maybe.andThen said (List.head (List.drop at lines))
-        |> Maybe.map (\_ -> String.trim (String.join "\n" (above ++ below)))
+        |> Maybe.map
+            (\_ ->
+                let
+                    run =
+                        List.foldr
+                            (\line taken ->
+                                case ( taken.open, said line ) of
+                                    ( True, Just words ) ->
+                                        { taken | words = words :: taken.words }
+
+                                    _ ->
+                                        { taken | open = False }
+                            )
+                            { open = True, words = [] }
+                            >> .words
+
+                    above =
+                        run (List.take at lines)
+
+                    below =
+                        List.reverse (run (List.reverse (List.drop at lines)))
+                in
+                String.trim (String.join "\n" (above ++ below))
+            )
         |> Maybe.andThen
             (\words ->
                 if String.isEmpty words then

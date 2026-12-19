@@ -159,6 +159,10 @@ instructions =
 
 Write correct, readable WGSL that is cheap for the GPU and for memory: no needless texture samples, branches, loops or temporaries, work done once instead of per pixel where possible, and no dead code. Keep the style of the shader and change only what the request needs. Leave the request comment where it is.
 
+Never name a variable, parameter, function, struct or field with a WGSL keyword or reserved word, pick another name.
+- keywords: alias, continuing, default, diagnostic, discard, enable, loop, override, requires.
+- reserved: active, as, attribute, auto, cast, coherent, common, compile, demote, do, export, external, filter, final, from, get, highp, import, inline, layout, lowp, macro, match, mediump, meta, mod, module, move, new, of, operator, pass, patch, partition, precise, precision, ref, register, require, resource, self, set, shared, smooth, static, std, super, target, template, this, type, union, use, using, varying, where, with, yield.
+
 How the playground runs the shader:
 - One module with exactly one @vertex and one @fragment function. Three vertices are drawn, a triangle that covers the screen, to one color target.
 - All bindings are in @group(0). @binding(0) is a uniform buffer of at most 256 bytes, a struct declared in the shader.

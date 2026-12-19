@@ -79,7 +79,6 @@ suite =
                                 { from = 1
                                 , to = 9
                                 , text = "XYc\ndef\nC"
-                                , changes = [ { line = 1, before = "b", after = "XY" }, { line = 3, before = "g", after = "C" } ]
                                 }
                             )
             , test "whole lines are replaced from column 1 to column 1 of the next line" <|

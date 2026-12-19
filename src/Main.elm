@@ -6,6 +6,7 @@ import Browser.Dom
 import Browser.Events
 import Codex
 import Cursor
+import Diff
 import Html exposing (Html, button, canvas, dd, div, dl, dt, footer, pre, span, text, textarea)
 import Html.Attributes exposing (attribute, class, classList, disabled, height, href, id, rel, spellcheck, target, type_, value, width)
 import Html.Events exposing (custom, on, onClick, onMouseDown)
@@ -653,8 +654,7 @@ type Msg
     | AskPressed { prompt : Maybe String, code : String }
     | CancelPressed
     | GotPatches (Result String (List Assist.Patch))
-    | ApplyPressed
-    | DiscardPressed
+    | PatchesPlaced
     | Ticked Float
     | MouseMoved Float Float
     | CamPressed
@@ -712,8 +712,27 @@ update msg model =
                             Declined _ ->
                                 assisted Resting moved
 
+                            Proposed { base } ->
+                                if base == code then
+                                    assisted Resting moved
+
+                                else
+                                    moved
+
                             _ ->
                                 moved
+
+                    landed =
+                        case assist model.openai of
+                            Proposed { base } ->
+                                if base == model.code then
+                                    reveal "change"
+
+                                else
+                                    Cmd.none
+
+                            _ ->
+                                Cmd.none
                 in
                 case model.gpu of
                     Acquired acquired ->
@@ -726,11 +745,11 @@ update msg model =
                                     _ ->
                                         Acquired { acquired | draft = Checking }
                           }
-                        , compile acquired.handle code
+                        , Cmd.batch [ compile acquired.handle code, landed ]
                         )
 
                     _ ->
-                        ( changed, Cmd.none )
+                        ( changed, landed )
 
         Unwound code ->
             let
@@ -786,7 +805,7 @@ update msg model =
                                 { code = value, primary = found, others = { start = start, end = end } :: others }
                         in
                         ( { model | cursors = Multiple marks, history = List.take 100 (marks :: model.history) }
-                        , Cmd.batch [ select found, reveal ]
+                        , Cmd.batch [ select found, reveal "cursor" ]
                         )
 
                     Nothing ->
@@ -856,7 +875,9 @@ update msg model =
                 Asking base ->
                     case Result.andThen (\patches -> Assist.plan patches base) result of
                         Ok plan ->
-                            ( assisted (Proposed { base = base, plan = plan }) model, Cmd.none )
+                            ( assisted (Proposed { base = base, plan = plan }) { model | editor = Shown }
+                            , Task.attempt (\_ -> PatchesPlaced) (Browser.Dom.focus "editor")
+                            )
 
                         Err error ->
                             ( assisted (Declined error) model, Cmd.none )
@@ -864,41 +885,34 @@ update msg model =
                 _ ->
                     ( model, Cmd.none )
 
-        ApplyPressed ->
+        PatchesPlaced ->
             case assist model.openai of
                 Proposed { base, plan } ->
                     if base == model.code then
-                        ( assisted Resting model
-                        , InteropPorts.fromElm
-                            (Interop.ReplaceText
-                                { id = "editor"
-                                , from = plan.from
-                                , to = plan.to
-                                , text = plan.text
-                                , start = plan.from + String.length plan.text
-                                , end = plan.from + String.length plan.text
-                                }
-                            )
-                        )
+                        ( model, InteropPorts.fromElm (Interop.ReplaceText { id = "editor", from = plan.from, to = plan.to, text = plan.text, start = plan.from, end = plan.from }) )
 
                     else
-                        ( model, Cmd.none )
+                        ( assisted (Declined "The code changed since asking.") model, Cmd.none )
 
                 _ ->
                     ( model, Cmd.none )
-
-        DiscardPressed ->
-            ( assisted Resting model, Cmd.none )
 
         RenderPressed ->
             case ( model.gpu, applicable model ) of
                 ( Acquired acquired, True ) ->
                     case acquired.draft of
                         Valid pipeline ->
-                            settle { model | gpu = Acquired { acquired | rendered = Just (render model.code pipeline) } }
+                            settle (accepted { model | gpu = Acquired { acquired | rendered = Just (render model.code pipeline) } })
 
                         _ ->
                             ( { model | gpu = Acquired { acquired | draft = Rendering } }, Cmd.none )
+
+                ( Acquired { rendered }, False ) ->
+                    if Maybe.map .code rendered == Just model.code then
+                        ( accepted model, Cmd.none )
+
+                    else
+                        ( model, Cmd.none )
 
                 _ ->
                     ( model, Cmd.none )
@@ -1173,14 +1187,14 @@ update msg model =
                 ( Acquired acquired, True ) ->
                     let
                         shown =
-                            settle { model | gpu = Acquired { acquired | rendered = Just (render code pipeline), draft = Valid pipeline } }
+                            { model | gpu = Acquired { acquired | rendered = Just (render code pipeline), draft = Valid pipeline } }
                     in
                     case ( acquired.rendered, acquired.draft ) of
-                        ( Nothing, _ ) ->
-                            shown
-
                         ( _, Rendering ) ->
-                            shown
+                            settle (accepted shown)
+
+                        ( Nothing, _ ) ->
+                            settle shown
 
                         _ ->
                             ( { model | gpu = Acquired { acquired | draft = Valid pipeline } }, Cmd.none )
@@ -1311,7 +1325,16 @@ update msg model =
             ( model, Cmd.none )
 
         GotInterop (Ok (Interop.ReplaceTextErr _)) ->
-            ( model, Cmd.none )
+            case assist model.openai of
+                Proposed { base, plan } ->
+                    if base == model.code then
+                        update (CodeChanged (String.left plan.from base ++ plan.text ++ String.dropLeft plan.to base)) model
+
+                    else
+                        ( model, Cmd.none )
+
+                _ ->
+                    ( model, Cmd.none )
 
         GotInterop (Err _) ->
             ( model, Cmd.none )
@@ -1352,8 +1375,8 @@ select { start, end } =
     InteropPorts.fromElm (Interop.ReplaceText { id = "editor", from = start, to = start, text = "", start = start, end = end })
 
 
-reveal : Cmd Msg
-reveal =
+reveal : String -> Cmd Msg
+reveal key =
     Task.map3
         (\mark box { viewport } ->
             let
@@ -1366,7 +1389,7 @@ reveal =
             else
                 Task.succeed ()
         )
-        (Browser.Dom.getElement "cursor")
+        (Browser.Dom.getElement key)
         (Browser.Dom.getElement "scroller")
         (Browser.Dom.getViewportOf "scroller")
         |> Task.andThen identity
@@ -1406,6 +1429,16 @@ assisted changed model =
     case model.openai of
         SignedIn chosen ->
             { model | openai = SignedIn { chosen | assist = changed } }
+
+        _ ->
+            model
+
+
+accepted : Model -> Model
+accepted model =
+    case assist model.openai of
+        Proposed _ ->
+            assisted Resting model
 
         _ ->
             model
@@ -1572,7 +1605,7 @@ view model =
             []
         , div [ id "scroller", class "relative flex-1 overflow-auto bg-black/40", classList [ ( "invisible", model.editor == Covered ) ] ]
             [ div [ class "grid min-h-full grid-cols-1 text-sm break-words" ]
-                [ Html.Lazy.lazy2 gutter (faulty model.gpu) model.code
+                [ Html.Lazy.lazy3 gutter (faulty model.gpu) (original model) model.code
                 , Html.Lazy.lazy2 carets model.code model.cursors
                 , Html.Lazy.lazy highlight model.code
                 , Html.Lazy.lazy2 squiggles (faulty model.gpu) model.code
@@ -1605,12 +1638,6 @@ view model =
         , case status model of
             Broken message ->
                 div [ class "pointer-events-none absolute top-4 right-4 max-w-md text-sm whitespace-pre-wrap text-red-400 [paint-order:stroke_fill] [-webkit-text-stroke:3px_black]" ] [ text message ]
-
-            _ ->
-                text ""
-        , case assist model.openai of
-            Proposed { base, plan } ->
-                review (base == model.code) plan
 
             _ ->
                 text ""
@@ -1733,14 +1760,60 @@ faulty gpu =
             []
 
 
-gutter : List Interop.Fault -> String -> Html msg
-gutter faults code =
+original : Model -> String
+original model =
+    case assist model.openai of
+        Proposed { base } ->
+            base
+
+        _ ->
+            model.code
+
+
+gutter : List Interop.Fault -> String -> String -> Html msg
+gutter faults base code =
+    let
+        { added, deleted } =
+            Diff.lines base code
+
+        numbered =
+            String.split "\n" code
+
+        first =
+            Maybe.map (min (List.length numbered)) (List.minimum (added ++ deleted))
+
+        wedge place =
+            span [ class "absolute left-0 border-y-4 border-l-6 border-y-transparent border-l-red-400", class place ] []
+    in
     pre [ id "gutter", class "pointer-events-none col-start-1 row-start-1 py-4 whitespace-pre-wrap text-transparent", attribute "aria-hidden" "true" ]
         (List.indexedMap
             (\index line ->
-                div [ class "relative min-h-[1lh] pr-4 pl-16" ]
+                div
+                    (class "relative min-h-[1lh] pr-4 pl-16"
+                        :: (if first == Just (index + 1) then
+                                [ id "change" ]
+
+                            else
+                                []
+                           )
+                    )
                     [ if List.any (\fault -> fault.line == index + 1) faults then
                         span [ class "absolute top-[calc(0.5lh-0.25rem)] left-1.5 size-2 rounded-full bg-red-400" ] []
+
+                      else
+                        text ""
+                    , if List.member (index + 1) added then
+                        span [ class "absolute inset-y-0 left-0 w-0.75 bg-green-400" ] []
+
+                      else
+                        text ""
+                    , if List.member (index + 1) deleted then
+                        wedge "-top-1"
+
+                      else
+                        text ""
+                    , if index + 1 == List.length numbered && List.member (index + 2) deleted then
+                        wedge "-bottom-1"
 
                       else
                         text ""
@@ -1748,7 +1821,7 @@ gutter faults code =
                     , text line
                     ]
             )
-            (String.split "\n" code)
+            numbered
         )
 
 
@@ -1845,52 +1918,6 @@ highlight code =
             (Wgsl.tokens code)
             ++ [ text "\n" ]
         )
-
-
-review : Bool -> Assist.Plan -> Html Msg
-review current plan =
-    div [ class "absolute right-2 bottom-9 flex max-h-[60%] w-xl max-w-[calc(100%-1rem)] flex-col rounded-lg border bg-black font-sans text-sm text-foreground/80 shadow-lg" ]
-        [ div [ class "flex items-center justify-between gap-2 border-b py-1.5 ps-3 pe-1.5" ]
-            [ span []
-                [ text
-                    (case plan.changes of
-                        [ _ ] ->
-                            "1 change"
-
-                        changes ->
-                            String.fromInt (List.length changes) ++ " changes"
-                    )
-                , if current then
-                    text ""
-
-                  else
-                    span [ class "ps-2 text-red-400" ] [ text "The code changed since asking." ]
-                ]
-            , div [ class "flex items-center gap-1" ]
-                [ Button.new |> Button.text "Discard" |> Button.ghost |> Button.small |> Button.toHtml [ onClick DiscardPressed ]
-                , Button.new |> Button.text "Apply" |> Button.small |> Button.toHtml [ disabled (not current), onClick ApplyPressed ]
-                ]
-            ]
-        , div [ class "overflow-auto font-mono text-xs" ]
-            (List.map
-                (\{ line, before, after } ->
-                    div [ class "flex flex-col gap-1 border-b px-3 py-2 last:border-b-0" ]
-                        [ span [ class "font-sans text-muted-foreground" ] [ text ("Line " ++ String.fromInt line) ]
-                        , if String.isEmpty before then
-                            text ""
-
-                          else
-                            pre [ class "rounded-sm bg-red-500/15 px-2 py-1 whitespace-pre-wrap text-red-300" ] [ text before ]
-                        , if String.isEmpty after then
-                            text ""
-
-                          else
-                            pre [ class "rounded-sm bg-green-500/15 px-2 py-1 whitespace-pre-wrap text-green-300" ] [ text after ]
-                        ]
-                )
-                plan.changes
-            )
-        ]
 
 
 provider : OpenAi -> Html Msg

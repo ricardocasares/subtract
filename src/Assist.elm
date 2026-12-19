@@ -1,4 +1,4 @@
-module Assist exposing (Change, Patch, Plan, ask, comment, plan)
+module Assist exposing (Patch, Plan, ask, comment, plan)
 
 {-| Asking the model behind Codex to change the shader. The prompt is a comment
 in the code, and the answer is patches by line and column, which become one
@@ -20,21 +20,12 @@ type alias Patch =
     }
 
 
-{-| The patches as one replacement of `from` to `to`, offsets in the code, and
-what each of them changes, for the user to read.
+{-| The patches as one replacement of `from` to `to`, offsets in the code.
 -}
 type alias Plan =
     { from : Int
     , to : Int
     , text : String
-    , changes : List Change
-    }
-
-
-type alias Change =
-    { line : Int
-    , before : String
-    , after : String
     }
 
 
@@ -300,7 +291,7 @@ plan patches code =
         placed =
             List.map
                 (\{ from, to, text } ->
-                    Maybe.map2 (\start end -> { line = from.line, start = start, end = end, text = text })
+                    Maybe.map2 (\start end -> { start = start, end = end, text = text })
                         (offset from)
                         (offset to)
                 )
@@ -337,5 +328,4 @@ plan patches code =
                         List.foldr (\{ start, end, text } rest -> String.left start rest ++ text ++ String.dropLeft end rest) code spans
                             |> String.dropLeft first.start
                             |> String.dropRight (String.length code - to)
-                    , changes = List.map (\{ line, start, end, text } -> { line = line, before = String.slice start end code, after = text }) spans
                     }

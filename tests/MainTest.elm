@@ -135,6 +135,58 @@ suite =
                                 , Query.index 1 >> Query.has [ Selector.exactText "\u{00A0}" ]
                                 ]
                         )
+        , test "patches go in the editor and are marked in the gutter until they are rendered" <|
+            \_ ->
+                patched
+                    |> ProgramTest.ensureView (Query.find [ Selector.id "gutter" ] >> Query.hasNot [ Selector.class "bg-green-400" ])
+                    |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) (Event.input "a\nx\nc")
+                    |> ProgramTest.ensureView
+                        (Query.find [ Selector.id "gutter" ]
+                            >> Query.children []
+                            >> Expect.all
+                                [ Query.index 0 >> Query.hasNot [ Selector.class "bg-green-400" ]
+                                , Query.index 1 >> Query.has [ Selector.class "bg-green-400" ]
+                                , Query.index 1 >> Query.has [ Selector.class "border-l-red-400" ]
+                                , Query.index 2 >> Query.hasNot [ Selector.class "border-l-red-400" ]
+                                ]
+                        )
+                    |> interop [ ( "tag", Encode.string "CompileShaderOk" ), ( "code", Encode.string "a\nx\nc" ), ( "pipeline", Encode.null ) ]
+                    |> ProgramTest.ensureViewHas [ Selector.class "border-l-red-400" ]
+                    |> ProgramTest.update Main.RenderPressed
+                    |> ProgramTest.expectView (Query.find [ Selector.id "gutter" ] >> Query.hasNot [ Selector.class "border-l-red-400" ])
+        , test "patches that do not compile stay marked, with their errors" <|
+            \_ ->
+                patched
+                    |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) (Event.input "a\nx\nc")
+                    |> interop [ ( "tag", Encode.string "CompileShaderErr" ), ( "code", Encode.string "a\nx\nc" ), ( "error", Encode.string "no" ), ( "faults", Encode.list identity [ fault 2 2 3 ] ) ]
+                    |> ProgramTest.update Main.RenderPressed
+                    |> ProgramTest.expectView (Query.find [ Selector.id "gutter" ] >> Query.children [] >> Query.index 1 >> Query.has [ Selector.class "bg-green-400", Selector.class "bg-red-400" ])
+        , test "undoing the patches ends them, later edits are not marked" <|
+            \_ ->
+                patched
+                    |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) (Event.input "a\nx\nc")
+                    |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) (Event.input "a\nb\nc")
+                    |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) (Event.input "a\nb\nmine")
+                    |> ProgramTest.expectView (Query.find [ Selector.id "gutter" ] >> Query.hasNot [ Selector.class "bg-green-400" ])
+        , test "patches the editor refuses are put in the code" <|
+            \_ ->
+                patched
+                    |> interop [ ( "tag", Encode.string "ReplaceTextErr" ), ( "error", Encode.string "Edit refused." ) ]
+                    |> ProgramTest.expectViewHas [ Selector.id "editor", Selector.attribute (Html.Attributes.value "a\nx\nc") ]
+        , test "patches for code that changed meanwhile are refused" <|
+            \_ ->
+                asked
+                    |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) (Event.input "a\nb\nmine")
+                    |> answered
+                    |> ProgramTest.ensureViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "openai: The code changed since asking.") ]
+                    |> ProgramTest.expectViewHas [ Selector.id "editor", Selector.attribute (Html.Attributes.value "a\nb\nmine") ]
+        , test "patches show the hidden editor" <|
+            \_ ->
+                asked
+                    |> ProgramTest.update Main.HidePressed
+                    |> ProgramTest.ensureViewHas [ Selector.id "scroller", Selector.class "invisible" ]
+                    |> answered
+                    |> ProgramTest.expectView (Query.find [ Selector.id "scroller" ] >> Query.hasNot [ Selector.class "invisible" ])
         , test "the status bar items have a tooltip with their label and shortcut" <|
             \_ ->
                 start
@@ -173,6 +225,27 @@ interop fields =
 fault : Int -> Int -> Int -> Encode.Value
 fault line from to =
     Encode.object [ ( "line", Encode.int line ), ( "start", Encode.int from ), ( "end", Encode.int to ) ]
+
+
+asked : ProgramTest Main.Model Main.Msg (Cmd Main.Msg)
+asked =
+    start
+        |> signIn
+        |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) (Event.input "a\nb\nc")
+        |> interop [ ( "tag", Encode.string "AcquireGpuOk" ), ( "gpu", Encode.null ) ]
+        |> interop [ ( "tag", Encode.string "CompileShaderOk" ), ( "code", Encode.string "a\nb\nc" ), ( "pipeline", Encode.null ) ]
+        |> ProgramTest.update (Main.AskPressed { prompt = Just "x", code = "a\nb\nc" })
+
+
+answered : ProgramTest Main.Model Main.Msg (Cmd Main.Msg) -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg)
+answered =
+    ProgramTest.update (Main.GotPatches (Ok [ { from = { line = 2, column = 1 }, to = { line = 2, column = 2 }, text = "x" } ]))
+        >> ProgramTest.update Main.PatchesPlaced
+
+
+patched : ProgramTest Main.Model Main.Msg (Cmd Main.Msg)
+patched =
+    answered asked
 
 
 signIn : ProgramTest Main.Model Main.Msg (Cmd Main.Msg) -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg)

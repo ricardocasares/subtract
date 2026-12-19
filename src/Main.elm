@@ -1809,7 +1809,7 @@ view model =
                 , Html.Lazy.lazy highlight model.code
                 , Html.Lazy.lazy2 squiggles (faulty model.gpu) model.code
                 , textarea
-                    ([ class "col-start-1 row-start-1 resize-none overflow-hidden py-4 pr-4 pl-16 text-transparent caret-[#7aa2f7]/70 outline-none [caret-shape:block] selection:bg-[#515c7e]/50"
+                    ([ class "col-start-1 row-start-1 resize-none overflow-hidden py-4 pr-4 pl-16 text-transparent caret-[#ff9e64]/70 outline-none [caret-shape:block] selection:bg-[#515c7e]/50"
                      , id "editor"
                      , spellcheck False
                      , value model.code
@@ -2097,7 +2097,7 @@ carets code cursors =
                                 span [ id "cursor" ] [ text (String.slice range.start range.end code) ]
 
                                else if range.start == range.end then
-                                span [ class "relative" ] [ span [ class "absolute top-0 left-0 h-[1lh] w-[1ch] bg-[#7aa2f7]/70" ] [] ]
+                                span [ class "relative" ] [ span [ class "absolute top-0 left-0 h-[1lh] w-[1ch] bg-[#ff9e64]/70" ] [] ]
 
                                else
                                 span [ class "bg-[#515c7e]/50" ] [ text (String.slice range.start range.end code) ]

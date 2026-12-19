@@ -1,0 +1,13 @@
+#!/bin/sh
+set -e
+
+bun fmt --staged
+
+elm=$(git diff --cached --name-only --diff-filter=ACM -- '*.elm')
+
+if [ -n "$elm" ]; then
+  bunx elm-format --yes $elm
+  git add $elm
+fi
+
+bunx elm-review

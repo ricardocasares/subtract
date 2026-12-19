@@ -8,8 +8,9 @@ import Codex
 import Cursor
 import Diff
 import Html exposing (Html, button, canvas, dd, div, dl, dt, footer, pre, span, text, textarea)
-import Html.Attributes exposing (attribute, class, classList, disabled, height, href, id, rel, spellcheck, target, type_, value, width)
+import Html.Attributes exposing (attribute, class, classList, disabled, height, href, id, rel, spellcheck, style, target, type_, value, width)
 import Html.Events exposing (custom, on, onClick, onMouseDown)
+import Html.Keyed
 import Html.Lazy
 import Http
 import Indent
@@ -52,7 +53,6 @@ type alias Model =
     , caret : Int
     , cursors : Cursors
     , history : List Marks
-    , option : Modifier
     , editor : Editor
     , help : Help
     , viewport : Maybe { width : Int, height : Int }
@@ -61,6 +61,8 @@ type alias Model =
     , cam : Input Interop.Cam
     , mic : Input Interop.Mic
     , tab : Stream { handle : Interop.Tab, audio : Interop.Sound }
+    , tap : Tap
+    , escape : Escape
     , gpu : Gpu
     , openai : OpenAi
     , preference : Preference
@@ -82,9 +84,14 @@ type alias Marks =
     }
 
 
-type Modifier
-    = Held
-    | Released
+type alias Tap =
+    { times : List Float, bpm : Float }
+
+
+type Escape
+    = Free
+    | Tapping Float
+    | Tuning
 
 
 type Editor
@@ -186,7 +193,6 @@ init flags =
       , caret = 0
       , cursors = Single
       , history = []
-      , option = Released
       , editor = Shown
       , help = Dismissed
       , viewport = Nothing
@@ -195,6 +201,8 @@ init flags =
       , cam = Off
       , mic = Off
       , tab = Closed
+      , tap = { times = [], bpm = 0 }
+      , escape = Free
       , gpu = Acquiring
       , openai = SignedOut
       , preference = { model = Nothing, effort = Nothing, speed = Codex.Standard }
@@ -230,7 +238,11 @@ save key code =
 
 shader : String
 shader =
-    """struct Uniforms {
+    """// A glass prism over a halftone of your camera. It follows the mouse, and the
+// microphone drives its size, its glow and the discs behind it.
+
+// The comment after each field or binding says what feeds it.
+struct Uniforms {
     resolution: vec2f, // @resolution
     time: f32,         // @time
     mouse: vec2f,      // @mouse
@@ -238,12 +250,12 @@ shader =
     bands: vec3f,      // @mic.bands
 }
 
-// que el prima rote siguiend mi mouse
-
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var cam: texture_external; // @cam.frame
 @group(0) @binding(2) var bilinear: sampler;     // @sampler
 
+// The flat values are the same for every pixel, so the vertex shader
+// computes them once.
 struct VertexOutput {
     @builtin(position) position: vec4f,
     @location(0) @interpolate(flat) pastel: vec3f,
@@ -251,30 +263,35 @@ struct VertexOutput {
     @location(2) @interpolate(flat) depthScale: f32,
 }
 
+// One triangle, larger than the screen, covers every pixel.
 @vertex
 fn vertex(@builtin(vertex_index) i: u32) -> VertexOutput {
     let corner = vec2f(f32((i << 1) & 2), f32(i & 2));
+    // A new random pastel every two seconds.
     let interval = floor(u.time / 2.0);
     let hue = fract(sin(interval * 127.1 + 311.7) * 43758.5453);
     let pastel = 0.8 + 0.2 * cos(hue * 6.283185 + vec3f(0, 2.0944, 4.1888));
-    // El mouse controla el giro horizontal y vertical del prisma.
+    // The mouse turns the prism: a full turn across, half a turn down.
     let pointer = u.mouse / u.resolution - 0.5;
     let angle = vec2f(0.42, -0.28) + pointer * vec2f(6.283185, 3.141593);
     let rotation = vec4f(sin(angle), cos(angle));
-    // Los bajos acercan el prisma y al disminuir lo alejan.
+    // Bass brings the prism closer, and it moves back as the bass fades.
     let bass = smoothstep(0.02, 0.85, u.bands.x);
     let depthScale = mix(1.18, 0.68, bass);
     return VertexOutput(vec4f(corner * 2 - 1, 0, 1), pastel, rotation, depthScale);
 }
 
+// A point on a circle around the origin.
 fn orbit(angle: f32, radius: f32) -> vec2f {
     return radius * vec2f(cos(angle), sin(angle));
 }
 
+// 1 inside a disc that grows with the level, 0 outside.
 fn circle(point: vec2f, center: vec2f, level: f32) -> f32 {
     return step(length(point - center), 0.15 + 0.3 * level);
 }
 
+// The camera, mirrored and cropped to fill the screen.
 fn cameraColor(pixel: vec2f) -> vec3f {
     let size = vec2f(textureDimensions(cam));
     let scale = max(u.resolution.x / size.x, u.resolution.y / size.y);
@@ -282,23 +299,31 @@ fn cameraColor(pixel: vec2f) -> vec3f {
     return textureSampleBaseClampToEdge(cam, bilinear, vec2f(1 - uv.x, uv.y)).rgb;
 }
 
+// Brightness of the inverted camera, so dark areas are close to 1.
 fn brightness(pixel: vec2f) -> f32 {
     let color = 1 - cameraColor(pixel);
     return dot(color, vec3f(0.299, 0.587, 0.114));
 }
 
+// What is behind the glass: the camera as halftone dots, and three discs
+// orbiting the mouse, one for each band of the sound.
 fn scene(pixel: vec2f, pastel: vec3f) -> vec3f {
+    // The dark parts of the camera stand out as the person.
     let person = smoothstep(0.35, 0.45, brightness(pixel));
     let point = (pixel - u.mouse) / u.resolution.y;
+    // The louder the sound, the wider the orbit.
     let spread = 0.405 + 2.25 * u.volume;
     let c = circle(point, orbit(u.time, spread), u.bands.x);
     let m = circle(point, orbit(u.time + 2.0944, spread), u.bands.y);
     let y = circle(point, orbit(u.time + 4.1888, spread), u.bands.z);
 
+    // Each disc has its own tint, and they multiply where they overlap.
     let ink = mix(vec3f(1), pastel, c) * mix(vec3f(1), pastel.yzx, m) * mix(vec3f(1), pastel.zxy, y);
     let paper = max(person, max(c, max(m, y)));
+    // One dot for every 12 pixel cell, sized by the camera at its center.
     let cell = floor(pixel / 12) * 12 + 6;
     let dots = person * step(length(pixel - cell), 6 * sqrt(abs(paper - brightness(cell))));
+    // Subtract the dots from the paper.
     return ink * abs(paper - dots);
 }
 
@@ -306,9 +331,10 @@ fn scene(pixel: vec2f, pastel: vec3f) -> vec3f {
 fn fragment(input: VertexOutput) -> @location(0) vec4f {
     let position = input.position;
     let pastel = input.pastel;
-    // El prisma sigue al mouse sin los saltos del seguimiento por cámara.
+    // The prism is centered on the mouse.
     let point = (position.xy - u.mouse) * input.depthScale / u.resolution.y;
     let radius = 0.56;
+    // Too far away to touch the prism or its glow.
     if (dot(point, point) > 0.81) {
         return vec4f(scene(position.xy, pastel), 1);
     }
@@ -319,6 +345,8 @@ fn fragment(input: VertexOutput) -> @location(0) vec4f {
     let x = vec3f(c.x, 0, -s.x);
     let y = vec3f(s.x * s.y, c.y, c.x * s.y);
     let z = vec3f(s.x * c.y, -s.y, c.x * c.y);
+    // Each face is its normal and its distance to the center: three sides of
+    // the triangle and the two ends.
     let planes = array<vec4f, 5>(
         vec4f(y, 0.5 * radius),
         vec4f(0.8660254 * x - 0.5 * y, 0.5 * radius),
@@ -327,7 +355,8 @@ fn fragment(input: VertexOutput) -> @location(0) vec4f {
         vec4f(-z, 0.62 * radius)
     );
 
-    // Clip the camera ray against the five glass faces.
+    // Clip the view ray against the five faces. It enters the glass at the
+    // last face it meets from outside, and leaves at the first from inside.
     var front = -1e6;
     var back = 1e6;
     var normal = vec3f(0, 0, -1);
@@ -347,6 +376,7 @@ fn fragment(input: VertexOutput) -> @location(0) vec4f {
         }
     }
 
+    // Rays that miss the prism get a halo that fades with the distance to it.
     let slope = length(normal.xy * rear.z - rear.xy * normal.z);
     let gap = (front - back) * max(abs(normal.z * rear.z), 0.00001) / max(slope, 0.0001);
     let glow = pastel.zxy * (0.65 + 0.55 * u.volume);
@@ -355,7 +385,8 @@ fn fragment(input: VertexOutput) -> @location(0) vec4f {
         return vec4f(scene(position.xy, pastel) + glow * halo, 1);
     }
 
-    // Snell's law at the entry face, then trace to the actual exit face.
+    // Bend the ray as it enters the glass, then follow it to the face where
+    // it leaves. 1.52 is the refractive index of glass.
     let incident = vec3f(0, 0, 1);
     let entry = vec3f(point, front);
     let inside = refract(incident, normal, 1.0 / 1.52);
@@ -373,24 +404,29 @@ fn fragment(input: VertexOutput) -> @location(0) vec4f {
                 exitNormal = face.xyz;
             }
         }
+        // Distance to the closest edge of the entry face, for the bevels.
         if (dot(face.xyz, normal) < 0.999) {
             edge = min(edge, distance);
         }
     }
 
+    // Bend it again on the way out, or reflect it when it cannot leave.
     let transmitted = refract(inside, -exitNormal, 1.52);
     let internal = dot(transmitted, transmitted) < 0.01;
     let outgoing = select(transmitted, reflect(inside, exitNormal), internal);
     let offset = (inside.xy * travel + outgoing.xy * 0.16) / input.depthScale;
     let pixel = position.xy + offset * u.resolution.y;
+    // Red, green and blue bend by different amounts, which splits the colors.
     let dispersion = offset * (0.018 * u.resolution.y);
     let glass = vec3f(scene(pixel - dispersion, pastel).r, scene(pixel, pastel).g, scene(pixel + dispersion, pastel).b);
 
-    // Fresnel reflections, luminous bevels and a soft studio highlight.
+    // Glass reflects more at grazing angles.
     let reflected = reflect(incident, normal);
     let fresnel = 0.04 + 0.96 * pow(1.0 - abs(normal.z), 5.0);
+    // A soft studio light from the top left.
     let light = normalize(vec3f(-0.55, -0.7, -0.8));
     let shine = pow(max(dot(reflected, light), 0.0), 24.0);
+    // Edges glow, and thicker glass has a deeper tint.
     let rim = exp(-180 * edge) + 0.36 * exp(-32 * edge);
     let tint = exp(-travel * (1.0 - pastel.zxy) * 0.6);
     let reflection = pastel.zxy * (0.5 - 0.35 * reflected.y);
@@ -517,6 +553,45 @@ lost device input =
             ( input, Keep )
 
 
+tapped : Float -> Tap -> Tap
+tapped at { times, bpm } =
+    let
+        recent =
+            case times of
+                last :: _ ->
+                    if at - last > 2000 then
+                        []
+
+                    else
+                        List.take 7 times
+
+                [] ->
+                    []
+    in
+    { times = at :: recent
+    , bpm =
+        case List.head (List.reverse recent) of
+            Just first ->
+                60000 * toFloat (List.length recent) / (at - first)
+
+            Nothing ->
+                bpm
+    }
+
+
+nudged : Int -> Tap -> Tap
+nudged step tap =
+    let
+        from =
+            if tap.bpm == 0 then
+                120
+
+            else
+                round tap.bpm
+    in
+    { times = [], bpm = toFloat (clamp 30 300 (from + step)) }
+
+
 stream : Input handle -> Stream handle
 stream input =
     case input of
@@ -573,10 +648,10 @@ usage gpu =
                 Just { uniforms, bindings } ->
                     let
                         sound =
-                            List.any (\{ source } -> source == Uniform.TabVolume || source == Uniform.TabBands || source == Uniform.TabBpm) uniforms
+                            List.any (\{ source } -> source == Uniform.TabVolume || source == Uniform.TabBands) uniforms
                     in
                     { cam = List.any (\{ resource } -> resource == Uniform.CamFrame) bindings
-                    , mic = List.any (\{ source } -> source == Uniform.MicVolume || source == Uniform.MicBands || source == Uniform.MicBpm) uniforms
+                    , mic = List.any (\{ source } -> source == Uniform.MicVolume || source == Uniform.MicBands) uniforms
                     , tab = sound || List.any (\{ resource } -> resource == Uniform.TabFrame) bindings
                     , sound = sound
                     }
@@ -691,7 +766,11 @@ type Msg
     | CamPressed
     | MicPressed
     | SharePressed
-    | OptionChanged Modifier
+    | Tapped Float
+    | EscapePressed Float
+    | EscapeReleased
+    | EscapeDropped
+    | Nudged Int
     | KeyRepeated
     | HidePressed
     | RevertPressed
@@ -700,8 +779,6 @@ type Msg
     | EditorFocused (Result Browser.Dom.Error ())
     | HelpPressed
     | HelpDismissed
-    | CyclePressed Interop.Kind
-    | ShareKeyed
     | OpenAiPressed
     | CodePressed
     | GotCode (Result String Codex.Code)
@@ -991,17 +1068,13 @@ update msg model =
                                                         Uniform.TabBands ->
                                                             Nothing
 
-                                                        Uniform.MicBpm ->
-                                                            Nothing
-
-                                                        Uniform.TabBpm ->
-                                                            Nothing
+                                                        Uniform.TapBpm ->
+                                                            Just [ model.tap.bpm ]
                                                     )
                                             )
                                             uniforms
                                     , volumes = audio Uniform.MicVolume (open (stream model.mic)) uniforms ++ audio Uniform.TabVolume shared uniforms
                                     , bands = audio Uniform.MicBands (open (stream model.mic)) uniforms ++ audio Uniform.TabBands shared uniforms
-                                    , tempos = audio Uniform.MicBpm (open (stream model.mic)) uniforms ++ audio Uniform.TabBpm shared uniforms
                                     , cams = bound.cams
                                     , tabs = bound.tabs
                                     , samplers = bound.samplers
@@ -1038,8 +1111,25 @@ update msg model =
                 _ ->
                     ( model, Cmd.none )
 
-        OptionChanged held ->
-            ( { model | option = held }, Cmd.none )
+        Tapped at ->
+            ( { model | tap = tapped at model.tap }, Cmd.none )
+
+        EscapePressed at ->
+            ( { model | escape = Tapping at }, Cmd.none )
+
+        EscapeReleased ->
+            case model.escape of
+                Tapping at ->
+                    ( { model | escape = Free, tap = tapped at model.tap }, Cmd.none )
+
+                _ ->
+                    ( { model | escape = Free }, Cmd.none )
+
+        EscapeDropped ->
+            ( { model | escape = Free }, Cmd.none )
+
+        Nudged step ->
+            ( { model | escape = Tuning, tap = nudged step model.tap }, Cmd.none )
 
         KeyRepeated ->
             ( model, Cmd.none )
@@ -1074,25 +1164,6 @@ update msg model =
 
         HelpDismissed ->
             ( { model | help = Dismissed }, Cmd.none )
-
-        CyclePressed kind ->
-            case ( model.option, kind ) of
-                ( Held, Interop.Cam ) ->
-                    update CamPressed model
-
-                ( Held, Interop.Mic ) ->
-                    update MicPressed model
-
-                ( Released, _ ) ->
-                    ( model, Cmd.none )
-
-        ShareKeyed ->
-            case model.option of
-                Held ->
-                    update SharePressed model
-
-                Released ->
-                    ( model, Cmd.none )
 
         OpenAiPressed ->
             case model.openai of
@@ -1636,9 +1707,21 @@ subscriptions model =
     Sub.batch
         [ Sub.map GotInterop InteropPorts.toElm
         , Browser.Events.onResize Resized
-        , Browser.Events.onKeyDown (Decode.oneOf [ rightOption Held, cycle, hide, reset, summon ])
-        , Browser.Events.onKeyUp (rightOption Released)
-        , Browser.Events.onVisibilityChange (\_ -> OptionChanged Released)
+        , Browser.Events.onKeyDown (Decode.oneOf [ cycle, hide, reset, summon ])
+        , case model.help of
+            Dismissed ->
+                Browser.Events.onKeyDown escape
+
+            Summoned ->
+                Sub.none
+        , Browser.Events.onKeyUp released
+        , Browser.Events.onVisibilityChange (\_ -> EscapeDropped)
+        , case model.escape of
+            Free ->
+                Sub.none
+
+            _ ->
+                Browser.Events.onKeyDown (Decode.map Nudged arrow)
         , Browser.Events.onMouseMove (Decode.map2 MouseMoved (Decode.field "clientX" Decode.float) (Decode.field "clientY" Decode.float))
         , case model.gpu of
             Acquired _ ->
@@ -1682,12 +1765,7 @@ view model =
                      , on "input" (Decode.map2 (<|) (Decode.oneOf [ unwound, Decode.succeed CodeChanged ]) (Decode.at [ "target", "value" ] Decode.string))
                      , onMouseDown CaretMoved
                      , on "selectionchange" (Decode.map SelectionChanged head)
-                     , custom "keydown"
-                        (Decode.oneOf
-                            [ Decode.map (\msg -> { message = msg, stopPropagation = True, preventDefault = True }) (Decode.oneOf [ cycle, hide, reset ])
-                            , Decode.map (\( msg, prevent ) -> { message = msg, stopPropagation = False, preventDefault = prevent }) keydown
-                            ]
-                        )
+                     , custom "keydown" (Decode.succeed model.escape |> Decode.andThen editorKey)
                      ]
                         ++ (case model.cursors of
                                 Multiple _ ->
@@ -1729,7 +1807,9 @@ view model =
                 , text "subtract"
                 ]
             , div [ class "flex shrink-0 items-center gap-0.5" ]
-                [ tip "Line and column" Nothing (Html.Lazy.lazy2 position model.caret model.code)
+                [ tapper model.tap
+                , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
+                , tip "Line and column" Nothing (Html.Lazy.lazy2 position model.caret model.code)
                 , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
                 , tip "Render" (Just ( "⌘", [ "↵" ] )) <|
                     button
@@ -1782,6 +1862,43 @@ tip label shortcut item =
             ]
 
 
+tapper : Tap -> Html Msg
+tapper { times, bpm } =
+    let
+        label =
+            if bpm == 0 then
+                "Tap tempo"
+
+            else
+                "Tap tempo: " ++ String.fromInt (round bpm) ++ " BPM"
+    in
+    tip label (Just ( "Esc", [] )) <|
+        button
+            [ type_ "button"
+            , class "flex h-6 items-center gap-1 rounded-sm px-1 tabular-nums outline-none hover:bg-muted hover:text-foreground"
+            , attribute "aria-label" label
+            , custom "mousedown" (Decode.map (\at -> { message = Tapped at, stopPropagation = False, preventDefault = True }) (Decode.field "timeStamp" Decode.float))
+            ]
+            [ Phosphor.handTap Phosphor.Regular |> Phosphor.withClass "size-4" |> Phosphor.toHtml []
+            , text (String.padLeft 3 '0' (String.fromInt (round bpm)))
+            , Html.Keyed.node "span"
+                [ class "flex" ]
+                [ ( String.fromFloat bpm ++ " " ++ String.fromFloat (Maybe.withDefault 0 (List.head times))
+                  , span
+                        (class "size-2 rounded-full"
+                            :: (if bpm == 0 then
+                                    [ class "bg-muted-foreground" ]
+
+                                else
+                                    [ class "animate-beat bg-white", style "animation-duration" (String.fromFloat (60 / bpm) ++ "s") ]
+                               )
+                        )
+                        []
+                  )
+                ]
+            ]
+
+
 shortcuts : Help -> Html Msg
 shortcuts help =
     Dialog.new
@@ -1807,9 +1924,11 @@ shortcuts help =
                     , ( ( "⌥", [ "R" ] ), "Go back to the last rendered code" )
                     , ( ( "⌥", [ "⇧", "R" ] ), "Reset the editor to the demo code" )
                     , ( ( "⌘", [ "K" ] ), "Show these shortcuts" )
-                    , ( ( "Right ⌥", [ "C" ] ), "Switch to the next camera" )
-                    , ( ( "Right ⌥", [ "M" ] ), "Switch to the next microphone" )
-                    , ( ( "Right ⌥", [ "T" ] ), "Share a tab, or stop sharing it" )
+                    , ( ( "⌥", [ "C" ] ), "Switch to the next camera" )
+                    , ( ( "⌥", [ "M" ] ), "Switch to the next microphone" )
+                    , ( ( "⌥", [ "T" ] ), "Share a tab, or stop sharing it" )
+                    , ( ( "Esc", [] ), "Tap the beat to set // @tap.bpm" )
+                    , ( ( "Esc", [ "↑ ↓" ] ), "Step the tempo up or down" )
                     ]
                 )
             ]
@@ -2077,7 +2196,7 @@ toggle on off name key pressed used input =
         label =
             Maybe.withDefault ("No " ++ name) (Maybe.map Tuple.second chosen)
     in
-    tip label (Just ( "Right ⌥", [ key ] )) <|
+    tip label (Just ( "⌥", [ key ] )) <|
         button
             [ type_ "button"
             , class "flex h-6 items-center gap-1 rounded-sm px-1 tabular-nums outline-none hover:bg-muted"
@@ -2156,7 +2275,7 @@ share used flow =
                 _ ->
                     "Share a tab"
     in
-    tip label (Just ( "Right ⌥", [ "T" ] )) <|
+    tip label (Just ( "⌥", [ "T" ] )) <|
         button
             [ type_ "button"
             , class "flex h-6 items-center rounded-sm px-1 outline-none hover:bg-muted disabled:pointer-events-none disabled:opacity-50"
@@ -2168,10 +2287,49 @@ share used flow =
             [ Phosphor.browsers Phosphor.Regular |> Phosphor.withClass "size-4" |> Phosphor.toHtml [] ]
 
 
+editorKey : Escape -> Decode.Decoder { message : Msg, stopPropagation : Bool, preventDefault : Bool }
+editorKey held =
+    Decode.oneOf
+        [ Decode.map (\msg -> { message = msg, stopPropagation = True, preventDefault = True }) (Decode.oneOf [ cycle, hide, reset ])
+        , Decode.map (\( msg, prevent ) -> { message = msg, stopPropagation = False, preventDefault = prevent })
+            (if held == Free then
+                keydown
+
+             else
+                Decode.oneOf [ Decode.map (\_ -> ( KeyRepeated, True )) arrow, keydown ]
+            )
+        ]
+
+
 {-| Cmd + Enter renders, Option + Enter on a comment asks Open AI, Tab and Shift + Tab indent, Cmd + D selects the next occurrence. A key that moves the caret leaves the other cursors. Any other key fails the decoder, so it is left alone.
 -}
 keydown : Decode.Decoder ( Msg, Bool )
 keydown =
+    Decode.oneOf [ claimed, edited ]
+
+
+claimed : Decode.Decoder ( Msg, Bool )
+claimed =
+    Decode.map2 Tuple.pair
+        (Decode.field "altKey" Decode.bool)
+        (Decode.field "code" Decode.string)
+        |> Decode.andThen
+            (\pressed ->
+                case pressed of
+                    ( True, code ) ->
+                        if List.member code [ "KeyC", "KeyM", "KeyT" ] then
+                            Decode.succeed ( KeyRepeated, True )
+
+                        else
+                            Decode.fail "not a shortcut"
+
+                    _ ->
+                        Decode.fail "not a shortcut"
+            )
+
+
+edited : Decode.Decoder ( Msg, Bool )
+edited =
     Decode.map2 Tuple.pair
         (Decode.field "metaKey" Decode.bool)
         (Decode.field "key" Decode.string)
@@ -2290,19 +2448,6 @@ unwound =
             )
 
 
-rightOption : Modifier -> Decode.Decoder Msg
-rightOption held =
-    Decode.field "code" Decode.string
-        |> Decode.andThen
-            (\code ->
-                if code == "AltRight" then
-                    Decode.succeed (OptionChanged held)
-
-                else
-                    Decode.fail "not right option"
-            )
-
-
 cycle : Decode.Decoder Msg
 cycle =
     Decode.map3 (\alt repeat code -> ( alt, repeat, code ))
@@ -2313,13 +2458,13 @@ cycle =
             (\pressed ->
                 case pressed of
                     ( True, False, "KeyC" ) ->
-                        Decode.succeed (CyclePressed Interop.Cam)
+                        Decode.succeed CamPressed
 
                     ( True, False, "KeyM" ) ->
-                        Decode.succeed (CyclePressed Interop.Mic)
+                        Decode.succeed MicPressed
 
                     ( True, False, "KeyT" ) ->
-                        Decode.succeed ShareKeyed
+                        Decode.succeed SharePressed
 
                     ( True, True, "KeyC" ) ->
                         Decode.succeed KeyRepeated
@@ -2332,6 +2477,53 @@ cycle =
 
                     _ ->
                         Decode.fail "not a shortcut"
+            )
+
+
+escape : Decode.Decoder Msg
+escape =
+    Decode.map3 (\repeat code at -> ( ( repeat, code ), at ))
+        (Decode.field "repeat" Decode.bool)
+        (Decode.field "code" Decode.string)
+        (Decode.field "timeStamp" Decode.float)
+        |> Decode.andThen
+            (\pressed ->
+                case pressed of
+                    ( ( False, "Escape" ), at ) ->
+                        Decode.succeed (EscapePressed at)
+
+                    _ ->
+                        Decode.fail "not a shortcut"
+            )
+
+
+released : Decode.Decoder Msg
+released =
+    Decode.field "code" Decode.string
+        |> Decode.andThen
+            (\code ->
+                if code == "Escape" then
+                    Decode.succeed EscapeReleased
+
+                else
+                    Decode.fail "not escape"
+            )
+
+
+arrow : Decode.Decoder Int
+arrow =
+    Decode.field "code" Decode.string
+        |> Decode.andThen
+            (\code ->
+                case code of
+                    "ArrowUp" ->
+                        Decode.succeed 1
+
+                    "ArrowDown" ->
+                        Decode.succeed -1
+
+                    _ ->
+                        Decode.fail "not an arrow"
             )
 
 

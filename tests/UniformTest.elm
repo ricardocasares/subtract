@@ -47,8 +47,7 @@ suite =
   bands: vec3f, // @mic.bands
   level: f32, // @tab.volume
   tones: vec3f, // @tab.bands
-  tempo: f32, // @mic.bpm
-  pace: f32, // @tab.bpm
+  count: f32, // @tap.bpm
 }
 """
                     |> Expect.equal
@@ -56,8 +55,7 @@ suite =
                         , { offset = 16, scalar = Uniform.F32, count = 3, source = Uniform.MicBands }
                         , { offset = 28, scalar = Uniform.F32, count = 1, source = Uniform.TabVolume }
                         , { offset = 32, scalar = Uniform.F32, count = 3, source = Uniform.TabBands }
-                        , { offset = 44, scalar = Uniform.F32, count = 1, source = Uniform.MicBpm }
-                        , { offset = 48, scalar = Uniform.F32, count = 1, source = Uniform.TabBpm }
+                        , { offset = 44, scalar = Uniform.F32, count = 1, source = Uniform.TapBpm }
                         ]
         , test "bands on a field too small for them are not bound" <|
             \_ ->

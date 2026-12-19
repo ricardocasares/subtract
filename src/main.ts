@@ -13,9 +13,6 @@ type Mic = {
   stream: MediaStream;
   context: AudioContext;
   analyser: AnalyserNode;
-  spectrum: Uint8Array;
-  onsets: { time: number; flux: number }[];
-  bpm: number;
 };
 
 type Tab = Mic & {
@@ -212,70 +209,6 @@ subscribe(async (msg) => {
         }
       }
 
-      const now = performance.now();
-
-      for (const { offset, audio } of msg.data.tempos) {
-        const mic = audio as unknown as Mic;
-
-        if (mic.onsets.at(-1)?.time !== now) {
-          const bins = new Uint8Array(mic.analyser.frequencyBinCount);
-
-          mic.analyser.getByteFrequencyData(bins);
-          mic.onsets.push({
-            time: now,
-            flux: bins.reduce(
-              (sum, bin, index) => sum + Math.max(0, bin - mic.spectrum[index]),
-              0,
-            ),
-          });
-          mic.spectrum = bins;
-
-          while (now - mic.onsets[0].time > 8000) mic.onsets.shift();
-
-          const step = (now - mic.onsets[0].time) / (mic.onsets.length - 1);
-          const fast = Math.ceil(60000 / 180 / step);
-          const slow = Math.floor(60000 / 60 / step);
-          const mean =
-            mic.onsets.reduce((sum, { flux }) => sum + flux, 0) /
-            mic.onsets.length;
-          const flux = mic.onsets.map((onset) => onset.flux - mean);
-          const scores = Array.from({ length: slow - fast + 3 }, (_, index) => {
-            const lag = fast - 1 + index;
-            let sum = 0;
-
-            for (let at = lag; at < flux.length; at++) {
-              sum += flux[at] * flux[at - lag];
-            }
-
-            return (
-              (sum / (flux.length - lag)) *
-              Math.exp(
-                -0.5 * (Math.log2(60000 / (lag * step) / 120) / 0.8) ** 2,
-              )
-            );
-          });
-          const peak = scores
-            .slice(1, -1)
-            .reduce(
-              (best, score, index) => (score > scores[best] ? index + 1 : best),
-              1,
-            );
-          const [before, top, after] = scores.slice(peak - 1, peak + 2);
-
-          mic.bpm =
-            mic.onsets.length > slow * 2 && top > 0
-              ? 60000 /
-                ((fast -
-                  1 +
-                  peak +
-                  (0.5 * (before - after)) / (before - 2 * top + after || 1)) *
-                  step)
-              : 0;
-        }
-
-        data.setFloat32(offset, mic.bpm, true);
-      }
-
       device.queue.writeBuffer(buffer, 0, data);
 
       const encoder = device.createCommandEncoder();
@@ -417,9 +350,6 @@ subscribe(async (msg) => {
           stream,
           context,
           analyser,
-          spectrum: new Uint8Array(analyser.frequencyBinCount),
-          onsets: [],
-          bpm: 0,
         };
 
         return send({
@@ -469,9 +399,6 @@ subscribe(async (msg) => {
           stream,
           context,
           analyser,
-          spectrum: new Uint8Array(analyser.frequencyBinCount),
-          onsets: [],
-          bpm: 0,
           video,
         };
 

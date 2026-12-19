@@ -15,8 +15,9 @@ Comments in the shader feed its uniforms and textures:
 | `// @time` | Elapsed time |
 | `// @mouse` | Pointer position |
 | `// @resolution` | Canvas size |
-| `// @mic.volume`, `// @mic.bands`, `// @mic.bpm` | Microphone audio |
-| `// @tab.volume`, `// @tab.bands`, `// @tab.bpm` | Audio of a shared tab |
+| `// @mic.volume`, `// @mic.bands` | Microphone audio |
+| `// @tab.volume`, `// @tab.bands` | Audio of a shared tab |
+| `// @tap.bpm` | Tempo tapped with `Esc` or the status bar button |
 | `// @cam.frame` | Camera texture |
 | `// @tab.frame` | Shared tab texture |
 | `// @sampler` | Texture sampler |
@@ -33,6 +34,10 @@ Comments in the shader feed its uniforms and textures:
 | `⌘E` | Hide or show the editor |
 | `⌥R` | Go back to the last rendered code |
 | `⌥⇧R` | Reset the editor to the demo code |
+| `⌥C` / `⌥M` | Switch to the next camera or microphone |
+| `⌥T` | Share a tab, or stop sharing it |
+| `Esc` | Tap the beat to set `// @tap.bpm` |
+| `Esc` + `↑` / `↓` | Step the tapped tempo by 1 BPM |
 | `⌘K` | Show the keyboard shortcuts |
 
 ## Development

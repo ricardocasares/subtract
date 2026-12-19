@@ -38,6 +38,66 @@ suite =
             \_ ->
                 start
                     |> ProgramTest.expectViewHas [ Selector.tag "button", Selector.containing [ Selector.text "Open AI" ] ]
+        , test "taps set the tempo, and a pause starts a new count" <|
+            \_ ->
+                let
+                    tapped times =
+                        List.foldl (\at -> ProgramTest.update (Main.Tapped at)) start times
+                            |> ProgramTest.expectModel (\model -> Expect.within (Expect.Absolute 0.01) 120 model.tap.bpm)
+                in
+                Expect.all
+                    [ \_ -> tapped [ 0, 500, 1000, 1500 ]
+                    , \_ -> tapped [ 0, 900, 5000, 5500 ]
+                    , \_ -> tapped [ 0, 500, 9000 ]
+                    ]
+                    ()
+        , test "clicking the tempo button taps the beat" <|
+            \_ ->
+                let
+                    pressed label at =
+                        ProgramTest.simulateDomEvent (Query.find [ Selector.attribute (Html.Attributes.attribute "aria-label" label) ])
+                            (Event.custom "mousedown" (Encode.object [ ( "timeStamp", Encode.float at ) ]))
+                in
+                start
+                    |> pressed "Tap tempo" 0
+                    |> pressed "Tap tempo" 500
+                    |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Tap tempo: 120 BPM") ]
+        , test "the counter shows zeros, then the tempo padded to three digits" <|
+            \_ ->
+                let
+                    showing digits =
+                        ProgramTest.ensureViewHas [ Selector.tag "button", Selector.containing [ Selector.text digits ] ]
+                in
+                start
+                    |> showing "000"
+                    |> ProgramTest.update (Main.Tapped 0)
+                    |> ProgramTest.update (Main.Tapped 1000)
+                    |> showing "060"
+                    |> ProgramTest.done
+        , test "escape taps on release, unless an arrow stepped the tempo" <|
+            \_ ->
+                let
+                    send msgs test_ =
+                        List.foldl ProgramTest.update test_ msgs
+
+                    shows bpm =
+                        ProgramTest.ensureViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" ("Tap tempo: " ++ bpm ++ " BPM")) ]
+                in
+                start
+                    |> send [ Main.EscapePressed 0, Main.EscapeReleased, Main.EscapePressed 500, Main.EscapeReleased ]
+                    |> shows "120"
+                    |> send [ Main.EscapePressed 900, Main.Nudged 1, Main.Nudged 1, Main.EscapeReleased ]
+                    |> shows "122"
+                    |> send [ Main.EscapePressed 1200, Main.Nudged -1, Main.EscapeReleased ]
+                    |> shows "121"
+                    |> ProgramTest.done
+        , test "a dot blinks once a beat, only when there is a tempo" <|
+            \_ ->
+                start
+                    |> ProgramTest.ensureViewHasNot [ Selector.class "animate-beat" ]
+                    |> ProgramTest.update (Main.Tapped 0)
+                    |> ProgramTest.update (Main.Tapped 500)
+                    |> ProgramTest.expectViewHas [ Selector.class "animate-beat", Selector.style "animation-duration" "0.5s" ]
         , test "typing in the editor changes the code" <|
             \_ ->
                 start
@@ -264,9 +324,9 @@ suite =
                                         >> Query.has (List.map (\key -> Selector.containing [ Selector.tag "kbd", Selector.containing [ Selector.text key ] ]) keys)
                                     )
                             )
-                            [ ( "No camera", [ "Right ⌥", "C" ] )
-                            , ( "No microphone", [ "Right ⌥", "M" ] )
-                            , ( "Share a tab", [ "Right ⌥", "T" ] )
+                            [ ( "No camera", [ "⌥", "C" ] )
+                            , ( "No microphone", [ "⌥", "M" ] )
+                            , ( "Share a tab", [ "⌥", "T" ] )
                             , ( "Render", [ "⌘", "↵" ] )
                             , ( "Keyboard shortcuts", [ "⌘", "K" ] )
                             ]

@@ -47,6 +47,7 @@ main =
 
 type alias Model =
     { code : String
+    , caret : Int
     , cursors : Cursors
     , history : List Marks
     , option : Modifier
@@ -169,12 +170,13 @@ type Draft
     = Checking
     | Rendering
     | Valid Interop.Pipeline
-    | Invalid String
+    | Invalid { error : String, faults : List Interop.Fault }
 
 
 init : Decode.Value -> ( Model, Cmd Msg )
 init _ =
     ( { code = shader
+      , caret = 0
       , cursors = Single
       , history = []
       , option = Released
@@ -643,6 +645,7 @@ type Msg
     | Unwound String
     | Typed { value : String, start : Int, end : Int, input : Cursor.Input }
     | CaretMoved
+    | SelectionChanged Int
     | OccurrencePressed { value : String, start : Int, end : Int }
     | Revealed (Result Browser.Dom.Error ())
     | RenderPressed
@@ -766,6 +769,9 @@ update msg model =
 
         CaretMoved ->
             ( { model | cursors = Single }, Cmd.none )
+
+        SelectionChanged caret ->
+            ( { model | caret = caret }, Cmd.none )
 
         OccurrencePressed { value, start, end } ->
             let
@@ -1182,10 +1188,10 @@ update msg model =
                 _ ->
                     ( model, Cmd.none )
 
-        GotInterop (Ok (Interop.CompileShaderErr { code, error })) ->
+        GotInterop (Ok (Interop.CompileShaderErr { code, error, faults })) ->
             case ( model.gpu, code == model.code ) of
                 ( Acquired acquired, True ) ->
-                    ( { model | gpu = Acquired { acquired | draft = Invalid error } }, Cmd.none )
+                    ( { model | gpu = Acquired { acquired | draft = Invalid { error = error, faults = faults } } }, Cmd.none )
 
                 _ ->
                     ( model, Cmd.none )
@@ -1566,15 +1572,18 @@ view model =
             []
         , div [ id "scroller", class "relative flex-1 overflow-auto bg-black/40", classList [ ( "invisible", model.editor == Covered ) ] ]
             [ div [ class "grid min-h-full grid-cols-1 text-sm break-words" ]
-                [ Html.Lazy.lazy2 carets model.code model.cursors
+                [ Html.Lazy.lazy2 gutter (faulty model.gpu) model.code
+                , Html.Lazy.lazy2 carets model.code model.cursors
                 , Html.Lazy.lazy highlight model.code
+                , Html.Lazy.lazy2 squiggles (faulty model.gpu) model.code
                 , textarea
-                    ([ class "col-start-1 row-start-1 resize-none overflow-hidden p-4 text-transparent caret-[#7aa2f7]/70 outline-none [caret-shape:block] selection:bg-[#515c7e]/50"
+                    ([ class "col-start-1 row-start-1 resize-none overflow-hidden py-4 pr-4 pl-16 text-transparent caret-[#7aa2f7]/70 outline-none [caret-shape:block] selection:bg-[#515c7e]/50"
                      , id "editor"
                      , spellcheck False
                      , value model.code
                      , on "input" (Decode.map2 (<|) (Decode.oneOf [ unwound, Decode.succeed CodeChanged ]) (Decode.at [ "target", "value" ] Decode.string))
                      , onMouseDown CaretMoved
+                     , on "selectionchange" (Decode.map SelectionChanged head)
                      , custom "keydown"
                         (Decode.oneOf
                             [ Decode.map (\msg -> { message = msg, stopPropagation = True, preventDefault = True }) (Decode.oneOf [ cycle, hide ])
@@ -1623,12 +1632,14 @@ view model =
                 , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
                 , share (usage model.gpu).tab model.tab
                 ]
-            , div [ class "pointer-events-none absolute left-1/2 flex -translate-x-1/2 items-center gap-1.5 font-mono font-bold" ]
+            , div [ class "pointer-events-none absolute left-1/2 hidden -translate-x-1/2 items-center gap-1.5 font-mono font-bold sm:flex" ]
                 [ Phosphor.subtractSquare Phosphor.Bold |> Phosphor.withClass "size-4" |> Phosphor.toHtml []
                 , text "subtract"
                 ]
             , div [ class "flex shrink-0 items-center gap-0.5" ]
-                [ tip "Render" (Just ( "⌘", [ "↵" ] )) <|
+                [ tip "Line and column" Nothing (Html.Lazy.lazy2 position model.caret model.code)
+                , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
+                , tip "Render" (Just ( "⌘", [ "↵" ] )) <|
                     button
                         (Button.toAttributes (Button.new |> Button.ghost |> Button.extraSmall)
                             ++ [ class "rounded-sm! px-1.5! text-sm! font-normal!", type_ "button", attribute "aria-label" "Render", disabled (not (applicable model)), onClick RenderPressed ]
@@ -1649,6 +1660,15 @@ view model =
             ]
         , shortcuts model.help
         ]
+
+
+position : Int -> String -> Html msg
+position caret code =
+    let
+        { line, column } =
+            Cursor.position caret code
+    in
+    span [ class "px-1.5 tabular-nums" ] [ text (String.fromInt line ++ ":" ++ String.fromInt column) ]
 
 
 combo : ( String, List String ) -> Html msg
@@ -1698,6 +1718,71 @@ shortcuts help =
         |> Dialog.toHtml [ class "font-sans sm:max-w-md" ]
 
 
+faulty : Gpu -> List Interop.Fault
+faulty gpu =
+    case gpu of
+        Acquired { draft } ->
+            case draft of
+                Invalid { faults } ->
+                    faults
+
+                _ ->
+                    []
+
+        _ ->
+            []
+
+
+gutter : List Interop.Fault -> String -> Html msg
+gutter faults code =
+    pre [ id "gutter", class "pointer-events-none col-start-1 row-start-1 py-4 whitespace-pre-wrap text-transparent", attribute "aria-hidden" "true" ]
+        (List.indexedMap
+            (\index line ->
+                div [ class "relative min-h-[1lh] pr-4 pl-16" ]
+                    [ if List.any (\fault -> fault.line == index + 1) faults then
+                        span [ class "absolute top-[calc(0.5lh-0.25rem)] left-1.5 size-2 rounded-full bg-red-400" ] []
+
+                      else
+                        text ""
+                    , span [ class "absolute top-0 left-0 w-12 text-right text-[#565f89] [paint-order:stroke_fill] [-webkit-text-stroke:3px_black]" ] [ text (String.fromInt (index + 1)) ]
+                    , text line
+                    ]
+            )
+            (String.split "\n" code)
+        )
+
+
+squiggles : List Interop.Fault -> String -> Html msg
+squiggles faults code =
+    let
+        wavy =
+            "underline decoration-red-400 decoration-wavy [text-decoration-skip-ink:none]"
+
+        ( last, drawn ) =
+            List.foldl
+                (\{ start, end } ( upto, nodes ) ->
+                    ( max upto end
+                    , (if start == end then
+                        span [ class "relative" ] [ span [ class "absolute top-0 left-0", class wavy ] [ text "\u{00A0}" ] ]
+
+                       else
+                        span [ class wavy ] [ text (String.slice (max upto start) (max upto end) code) ]
+                      )
+                        :: text (String.slice upto (max upto start) code)
+                        :: nodes
+                    )
+                )
+                ( 0, [] )
+                (List.sortBy .start faults)
+    in
+    if List.isEmpty faults then
+        text ""
+
+    else
+        pre [ class "pointer-events-none col-start-1 row-start-1 py-4 pr-4 pl-16 whitespace-pre-wrap text-transparent", attribute "aria-hidden" "true" ]
+            (List.reverse (text (String.dropLeft last code) :: drawn))
+
+
 carets : String -> Cursors -> Html msg
 carets code cursors =
     case marked code cursors of
@@ -1723,7 +1808,7 @@ carets code cursors =
                         ( 0, [] )
                         (List.sortBy .start (primary :: others))
             in
-            pre [ class "pointer-events-none col-start-1 row-start-1 p-4 whitespace-pre-wrap text-transparent", attribute "aria-hidden" "true" ]
+            pre [ class "pointer-events-none col-start-1 row-start-1 py-4 pr-4 pl-16 whitespace-pre-wrap text-transparent", attribute "aria-hidden" "true" ]
                 (List.reverse (text (String.dropLeft last code) :: drawn))
 
         Nothing ->
@@ -1732,7 +1817,7 @@ carets code cursors =
 
 highlight : String -> Html msg
 highlight code =
-    pre [ class "col-start-1 row-start-1 p-4 text-[#a9b1d6] whitespace-pre-wrap [paint-order:stroke_fill] [-webkit-text-stroke:3px_black]", attribute "aria-hidden" "true" ]
+    pre [ class "col-start-1 row-start-1 py-4 pr-4 pl-16 text-[#a9b1d6] whitespace-pre-wrap [paint-order:stroke_fill] [-webkit-text-stroke:3px_black]", attribute "aria-hidden" "true" ]
         (List.map
             (\( kind, part ) ->
                 case kind of
@@ -2058,6 +2143,19 @@ keydown =
             )
 
 
+head : Decode.Decoder Int
+head =
+    Decode.at [ "target", "selectionDirection" ] Decode.string
+        |> Decode.andThen
+            (\direction ->
+                if direction == "backward" then
+                    Decode.at [ "target", "selectionStart" ] Decode.int
+
+                else
+                    Decode.at [ "target", "selectionEnd" ] Decode.int
+            )
+
+
 {-| What a key is about to do to the code, to do it at every cursor instead. Words deleted
 at once, a cut, an undo or a composed character fail the decoder, so they are left alone. So
 is an edit of ours, which some browsers announce too.
@@ -2227,8 +2325,8 @@ health model =
 
         Acquired { rendered, draft } ->
             case ( draft, rendered ) of
-                ( Invalid message, _ ) ->
-                    Broken message
+                ( Invalid { error }, _ ) ->
+                    Broken error
 
                 ( _, Nothing ) ->
                     Busy "compiling…"

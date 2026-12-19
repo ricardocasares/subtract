@@ -51,7 +51,7 @@ suite =
                 start
                     |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) (Event.input "broken")
                     |> interop [ ( "tag", Encode.string "AcquireGpuOk" ), ( "gpu", Encode.null ) ]
-                    |> interop [ ( "tag", Encode.string "CompileShaderErr" ), ( "code", Encode.string "broken" ), ( "error", Encode.string "no" ) ]
+                    |> interop [ ( "tag", Encode.string "CompileShaderErr" ), ( "code", Encode.string "broken" ), ( "error", Encode.string "no" ), ( "faults", Encode.list identity [ fault 1 0 6 ] ) ]
                     |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) (Event.input "fixed")
                     |> interop [ ( "tag", Encode.string "CompileShaderOk" ), ( "code", Encode.string "fixed" ), ( "pipeline", Encode.null ) ]
                     |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "ok") ]
@@ -88,6 +88,53 @@ suite =
                     |> ProgramTest.ensureViewHas [ Selector.id "cursor", Selector.containing [ Selector.text "a" ] ]
                     |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) Event.mouseDown
                     |> ProgramTest.expectViewHasNot [ Selector.id "cursor" ]
+        , test "the status bar shows the line and column of the moving end of the selection" <|
+            \_ ->
+                let
+                    selected direction =
+                        ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ])
+                            (Event.custom "selectionchange"
+                                (Encode.object [ ( "target", Encode.object [ ( "selectionStart", Encode.int 1 ), ( "selectionEnd", Encode.int 5 ), ( "selectionDirection", Encode.string direction ) ] ) ])
+                            )
+                in
+                start
+                    |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) (Event.input "ab\ncd")
+                    |> selected "forward"
+                    |> ProgramTest.ensureViewHas [ Selector.tag "footer", Selector.containing [ Selector.text "2:3" ] ]
+                    |> selected "backward"
+                    |> ProgramTest.expectViewHas [ Selector.tag "footer", Selector.containing [ Selector.text "1:2" ] ]
+        , test "the gutter numbers the lines and marks the ones with an error" <|
+            \_ ->
+                start
+                    |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) (Event.input "a\n\nb")
+                    |> interop [ ( "tag", Encode.string "AcquireGpuOk" ), ( "gpu", Encode.null ) ]
+                    |> interop [ ( "tag", Encode.string "CompileShaderErr" ), ( "code", Encode.string "a\n\nb" ), ( "error", Encode.string "no" ), ( "faults", Encode.list identity [ fault 3 3 4 ] ) ]
+                    |> ProgramTest.expectView
+                        (Query.find [ Selector.id "gutter" ]
+                            >> Query.children []
+                            >> Expect.all
+                                [ Query.count (Expect.equal 3)
+                                , Query.index 1 >> Query.has [ Selector.text "2" ]
+                                , Query.index 1 >> Query.hasNot [ Selector.class "bg-red-400" ]
+                                , Query.index 2 >> Query.has [ Selector.text "3" ]
+                                , Query.index 2 >> Query.has [ Selector.class "bg-red-400" ]
+                                ]
+                        )
+        , test "every error is underlined where it is, even one without a length" <|
+            \_ ->
+                start
+                    |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) (Event.input "one two\n{")
+                    |> interop [ ( "tag", Encode.string "AcquireGpuOk" ), ( "gpu", Encode.null ) ]
+                    |> ProgramTest.ensureViewHasNot [ Selector.class "decoration-wavy" ]
+                    |> interop [ ( "tag", Encode.string "CompileShaderErr" ), ( "code", Encode.string "one two\n{" ), ( "error", Encode.string "no" ), ( "faults", Encode.list identity [ fault 2 9 9, fault 1 4 7 ] ) ]
+                    |> ProgramTest.expectView
+                        (Query.findAll [ Selector.class "decoration-wavy" ]
+                            >> Expect.all
+                                [ Query.count (Expect.equal 2)
+                                , Query.index 0 >> Query.has [ Selector.exactText "two" ]
+                                , Query.index 1 >> Query.has [ Selector.exactText "\u{00A0}" ]
+                                ]
+                        )
         , test "the status bar items have a tooltip with their label and shortcut" <|
             \_ ->
                 start
@@ -121,6 +168,11 @@ suite =
 interop : List ( String, Encode.Value ) -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg) -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg)
 interop fields =
     ProgramTest.update (Main.GotInterop (Decode.decodeValue (TsDecode.decoder Interop.interop.toElm) (Encode.object fields)))
+
+
+fault : Int -> Int -> Int -> Encode.Value
+fault line from to =
+    Encode.object [ ( "line", Encode.int line ), ( "start", Encode.int from ), ( "end", Encode.int to ) ]
 
 
 signIn : ProgramTest Main.Model Main.Msg (Cmd Main.Msg) -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg)

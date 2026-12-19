@@ -1,4 +1,4 @@
-module Cursor exposing (Input(..), Range, Spread, edit, next, word)
+module Cursor exposing (Input(..), Range, Spread, edit, next, position, word)
 
 import Regex
 
@@ -24,6 +24,17 @@ type alias Spread =
     , code : String
     , primary : Range
     , others : List Range
+    }
+
+
+position : Int -> String -> { line : Int, column : Int }
+position caret code =
+    let
+        above =
+            String.split "\n" (String.left caret code)
+    in
+    { line = List.length above
+    , column = 1 + List.length (String.toList (String.concat (List.drop (List.length above - 1) above)))
     }
 
 

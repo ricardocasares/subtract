@@ -8,7 +8,25 @@ import Test exposing (Test, describe, test)
 suite : Test
 suite =
     describe "Cursor"
-        [ describe "word"
+        [ describe "position"
+            [ test "the start of the code is line 1, column 1" <|
+                \_ ->
+                    Cursor.position 0 "ab"
+                        |> Expect.equal { line = 1, column = 1 }
+            , test "the end of a line is still on it" <|
+                \_ ->
+                    Cursor.position 2 "ab\ncd"
+                        |> Expect.equal { line = 1, column = 3 }
+            , test "after a line break starts the next line" <|
+                \_ ->
+                    Cursor.position 3 "ab\ncd"
+                        |> Expect.equal { line = 2, column = 1 }
+            , test "an emoji is one column" <|
+                \_ ->
+                    Cursor.position 2 "🎥"
+                        |> Expect.equal { line = 1, column = 2 }
+            ]
+        , describe "word"
             [ test "the word the caret is in" <|
                 \_ ->
                     Cursor.word 6 "let spread = 1;"

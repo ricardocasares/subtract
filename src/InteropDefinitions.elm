@@ -1,4 +1,4 @@
-module InteropDefinitions exposing (Cam, Flags, FromElm(..), Gpu, Kind(..), Mic, Pipeline, Sound(..), Tab, ToElm(..), interop, sound)
+module InteropDefinitions exposing (Cam, Fault, Flags, FromElm(..), Gpu, Kind(..), Mic, Pipeline, Sound(..), Tab, ToElm(..), interop, sound)
 
 import Json.Decode
 import Json.Encode
@@ -25,6 +25,13 @@ type Gpu
 
 type Pipeline
     = PipelineHandle Json.Decode.Value
+
+
+type alias Fault =
+    { line : Int
+    , start : Int
+    , end : Int
+    }
 
 
 type Cam
@@ -75,7 +82,7 @@ type ToElm
     = AcquireGpuOk { gpu : Gpu }
     | AcquireGpuErr { error : String }
     | CompileShaderOk { pipeline : Pipeline, code : String }
-    | CompileShaderErr { code : String, error : String }
+    | CompileShaderErr { code : String, error : String, faults : List Fault }
     | GpuLost { error : String }
     | ListDevicesOk { kind : Kind, devices : List { id : String, label : String } }
     | ListDevicesErr { kind : Kind, error : String }
@@ -333,7 +340,7 @@ toElm =
         [ ( "AcquireGpuOk", TsDecode.map (\gpu -> AcquireGpuOk { gpu = gpu }) (TsDecode.field "gpu" (TsDecode.map GpuHandle TsDecode.value)) )
         , ( "AcquireGpuErr", TsDecode.map (\error -> AcquireGpuErr { error = error }) (TsDecode.field "error" TsDecode.string) )
         , ( "CompileShaderOk", TsDecode.map2 (\pipeline code -> CompileShaderOk { pipeline = pipeline, code = code }) (TsDecode.field "pipeline" (TsDecode.map PipelineHandle TsDecode.value)) (TsDecode.field "code" TsDecode.string) )
-        , ( "CompileShaderErr", TsDecode.map2 (\code error -> CompileShaderErr { code = code, error = error }) (TsDecode.field "code" TsDecode.string) (TsDecode.field "error" TsDecode.string) )
+        , ( "CompileShaderErr", TsDecode.map3 (\code error faults -> CompileShaderErr { code = code, error = error, faults = faults }) (TsDecode.field "code" TsDecode.string) (TsDecode.field "error" TsDecode.string) (TsDecode.field "faults" (TsDecode.list fault)) )
         , ( "GpuLost", TsDecode.map (\error -> GpuLost { error = error }) (TsDecode.field "error" TsDecode.string) )
         , ( "ListDevicesOk", TsDecode.map2 (\found devices -> ListDevicesOk { kind = found, devices = devices }) (TsDecode.field "kind" kind) (TsDecode.field "devices" (TsDecode.list entry)) )
         , ( "ListDevicesErr", TsDecode.map2 (\found error -> ListDevicesErr { kind = found, error = error }) (TsDecode.field "kind" kind) (TsDecode.field "error" TsDecode.string) )
@@ -385,6 +392,14 @@ entry =
     TsDecode.map2 (\id label -> { id = id, label = label })
         (TsDecode.field "id" TsDecode.string)
         (TsDecode.field "label" TsDecode.string)
+
+
+fault : Decoder Fault
+fault =
+    TsDecode.map3 (\line start end -> { line = line, start = start, end = end })
+        (TsDecode.field "line" TsDecode.int)
+        (TsDecode.field "start" TsDecode.int)
+        (TsDecode.field "end" TsDecode.int)
 
 
 flags : Decoder Flags

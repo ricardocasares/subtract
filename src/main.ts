@@ -125,10 +125,19 @@ subscribe(async (msg) => {
       const error = await device.popErrorScope();
 
       if (error) {
+        const { messages } = await module.getCompilationInfo();
+
         return send({
           tag: "CompileShaderErr",
           code: msg.data.code,
           error: error.message,
+          faults: messages
+            .filter(({ type, lineNum }) => type === "error" && lineNum > 0)
+            .map(({ lineNum, offset, length }) => ({
+              line: lineNum,
+              start: offset,
+              end: offset + length,
+            })),
         });
       }
 

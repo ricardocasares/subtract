@@ -106,7 +106,7 @@ type ToElm
 
 
 type alias Flags =
-    ()
+    { draft : Maybe String, good : Maybe String }
 
 
 fromElm : Encoder FromElm
@@ -404,4 +404,6 @@ fault =
 
 flags : Decoder Flags
 flags =
-    TsDecode.null ()
+    TsDecode.map2 Flags
+        (TsDecode.field "draft" (TsDecode.nullable TsDecode.string))
+        (TsDecode.field "good" (TsDecode.nullable TsDecode.string))

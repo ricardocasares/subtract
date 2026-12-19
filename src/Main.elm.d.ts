@@ -25,7 +25,7 @@ export type FromElm = { data : { end : number; from : number; id : string; start
 
 export type ToElm = { gpu : JsonValue; tag : "AcquireGpuOk" } | { error : string; tag : "AcquireGpuErr" } | { code : string; pipeline : JsonValue; tag : "CompileShaderOk" } | { code : string; error : string; faults : { end : number; line : number; start : number }[]; tag : "CompileShaderErr" } | { error : string; tag : "GpuLost" } | { devices : { id : string; label : string }[]; kind : "Cam" | "Mic"; tag : "ListDevicesOk" } | { error : string; kind : "Cam" | "Mic"; tag : "ListDevicesErr" } | { cam : JsonValue; device : string; tag : "AcquireCamOk" } | { device : string; error : string; tag : "AcquireCamErr" } | { device : string; tag : "CamLost" } | { device : string; mic : JsonValue; tag : "AcquireMicOk" } | { device : string; error : string; tag : "AcquireMicErr" } | { device : string; tag : "MicLost" } | { audio : boolean; tab : JsonValue; tag : "AcquireTabOk" } | { error : string; tag : "AcquireTabErr" } | { tag : "TabLost" } | { key : string; tag : "ReadLocalStorageOk"; value : string | null } | { error : string; key : string; tag : "ReadLocalStorageErr" } | { key : string; tag : "WriteLocalStorageOk" } | { error : string; key : string; tag : "WriteLocalStorageErr" } | { tag : "CopyOk" } | { error : string; tag : "CopyErr" } | { tag : "ReplaceTextOk" } | { error : string; tag : "ReplaceTextErr" };
 
-export type Flags = null;
+export type Flags = { draft : string | null; good : string | null };
 
 export namespace Main {
   function init(options: { node?: HTMLElement | null; flags: Flags }): ElmApp;

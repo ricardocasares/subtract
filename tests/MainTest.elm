@@ -18,12 +18,17 @@ import TsJson.Decode as TsDecode
 
 start : ProgramTest Main.Model Main.Msg (Cmd Main.Msg)
 start =
+    startWith { draft = Encode.null, good = Encode.null }
+
+
+startWith : { draft : Encode.Value, good : Encode.Value } -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg)
+startWith saved =
     ProgramTest.createElement
         { init = Main.init
         , update = Main.update
         , view = Main.view
         }
-        |> ProgramTest.start Encode.null
+        |> ProgramTest.start (Encode.object [ ( "draft", saved.draft ), ( "good", saved.good ) ])
 
 
 suite : Test
@@ -54,7 +59,7 @@ suite =
                     |> interop [ ( "tag", Encode.string "CompileShaderErr" ), ( "code", Encode.string "broken" ), ( "error", Encode.string "no" ), ( "faults", Encode.list identity [ fault 1 0 6 ] ) ]
                     |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) (Event.input "fixed")
                     |> interop [ ( "tag", Encode.string "CompileShaderOk" ), ( "code", Encode.string "fixed" ), ( "pipeline", Encode.null ) ]
-                    |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "ok") ]
+                    |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Shader running") ]
         , test "a session nobody is waiting for does not sign in" <|
             \_ ->
                 start
@@ -68,9 +73,9 @@ suite =
                     |> interop [ ( "tag", Encode.string "CompileShaderOk" ), ( "code", Encode.string "@group(0) @binding(1) var cam: texture_external; // @cam.frame" ), ( "pipeline", Encode.null ) ]
                     |> interop [ ( "tag", Encode.string "ListDevicesOk" ), ( "kind", Encode.string "Cam" ), ( "devices", Encode.list Encode.object [ [ ( "id", Encode.string "a" ), ( "label", Encode.string "A" ) ] ] ) ]
                     |> interop [ ( "tag", Encode.string "AcquireCamOk" ), ( "device", Encode.string "a" ), ( "cam", Encode.null ) ]
-                    |> ProgramTest.ensureViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "ok") ]
+                    |> ProgramTest.ensureViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Shader running") ]
                     |> interop [ ( "tag", Encode.string "CamLost" ), ( "device", Encode.string "a" ) ]
-                    |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "cam: The device was disconnected.") ]
+                    |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Camera: The device was disconnected.") ]
         , test "command D on a selection marks its next occurrence" <|
             \_ ->
                 start
@@ -161,12 +166,17 @@ suite =
                     |> interop [ ( "tag", Encode.string "CompileShaderErr" ), ( "code", Encode.string "a\nx\nc" ), ( "error", Encode.string "no" ), ( "faults", Encode.list identity [ fault 2 2 3 ] ) ]
                     |> ProgramTest.update Main.RenderPressed
                     |> ProgramTest.expectView (Query.find [ Selector.id "gutter" ] >> Query.children [] >> Query.index 1 >> Query.has [ Selector.class "bg-green-400", Selector.class "bg-red-400" ])
-        , test "undoing the patches ends them, later edits are not marked" <|
+        , test "edits are marked against the last rendered code, until they are undone or rendered" <|
             \_ ->
-                patched
-                    |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) (Event.input "a\nx\nc")
-                    |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) (Event.input "a\nb\nc")
+                asked
                     |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) (Event.input "a\nb\nmine")
+                    |> ProgramTest.ensureView (Query.find [ Selector.id "gutter" ] >> Query.children [] >> Query.index 2 >> Query.has [ Selector.class "bg-green-400" ])
+                    |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) (Event.input "a\nb\nc")
+                    |> ProgramTest.ensureView (Query.find [ Selector.id "gutter" ] >> Query.hasNot [ Selector.class "bg-green-400" ])
+                    |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) (Event.input "a\nb\nmine")
+                    |> ProgramTest.update Main.RenderPressed
+                    |> ProgramTest.ensureView (Query.find [ Selector.id "gutter" ] >> Query.has [ Selector.class "bg-green-400" ])
+                    |> interop [ ( "tag", Encode.string "CompileShaderOk" ), ( "code", Encode.string "a\nb\nmine" ), ( "pipeline", Encode.null ) ]
                     |> ProgramTest.expectView (Query.find [ Selector.id "gutter" ] >> Query.hasNot [ Selector.class "bg-green-400" ])
         , test "patches the editor refuses are put in the code" <|
             \_ ->
@@ -178,7 +188,7 @@ suite =
                 asked
                     |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) (Event.input "a\nb\nmine")
                     |> answered
-                    |> ProgramTest.ensureViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "openai: The code changed since asking.") ]
+                    |> ProgramTest.ensureViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Open AI: The code changed since asking.") ]
                     |> ProgramTest.expectViewHas [ Selector.id "editor", Selector.attribute (Html.Attributes.value "a\nb\nmine") ]
         , test "patches show the hidden editor" <|
             \_ ->
@@ -187,6 +197,61 @@ suite =
                     |> ProgramTest.ensureViewHas [ Selector.id "scroller", Selector.class "invisible" ]
                     |> answered
                     |> ProgramTest.expectView (Query.find [ Selector.id "scroller" ] >> Query.hasNot [ Selector.class "invisible" ])
+        , test "a saved draft is there from the first frame" <|
+            \_ ->
+                startWith { draft = Encode.string "draft", good = Encode.null }
+                    |> ProgramTest.expectViewHas [ Selector.id "editor", Selector.attribute (Html.Attributes.value "draft") ]
+        , test "a restored draft that does not compile shows its error while the last good code runs" <|
+            \_ ->
+                restored
+                    |> ProgramTest.ensureViewHas [ Selector.id "editor", Selector.attribute (Html.Attributes.value "draft") ]
+                    |> interop [ ( "tag", Encode.string "CompileShaderErr" ), ( "code", Encode.string "draft" ), ( "error", Encode.string "no" ), ( "faults", Encode.list identity [ fault 1 0 5 ] ) ]
+                    |> ProgramTest.ensureViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "no") ]
+                    |> ProgramTest.expectView camera
+        , test "a restored draft that compiles waits to be rendered" <|
+            \_ ->
+                restored
+                    |> interop [ ( "tag", Encode.string "CompileShaderOk" ), ( "code", Encode.string "draft" ), ( "pipeline", Encode.null ) ]
+                    |> ProgramTest.ensureView camera
+                    |> ProgramTest.expectView (Query.find [ Selector.attribute (Html.Attributes.attribute "aria-label" "Render") ] >> Query.has [ Selector.disabled False ])
+        , test "the last good code runs again after a lost GPU, even with a broken draft" <|
+            \_ ->
+                restored
+                    |> interop [ ( "tag", Encode.string "GpuLost" ), ( "error", Encode.string "lost" ) ]
+                    |> interop [ ( "tag", Encode.string "AcquireGpuOk" ), ( "gpu", Encode.null ) ]
+                    |> interop [ ( "tag", Encode.string "CompileShaderOk" ), ( "code", Encode.string good ), ( "pipeline", Encode.null ) ]
+                    |> ProgramTest.expectView camera
+        , test "option + R goes back to the last rendered code, with shift to the demo" <|
+            \_ ->
+                List.map (pressedR >> Event.toResult) [ { meta = False, shift = False }, { meta = False, shift = True } ]
+                    |> Expect.equal [ Ok Main.RevertPressed, Ok Main.ResetPressed ]
+        , test "option + cmd + R is left to the browser" <|
+            \_ ->
+                pressedR { meta = True, shift = False }
+                    |> Event.toResult
+                    |> Expect.err
+        , test "going back shows the hidden editor, unless there is nothing to go back from" <|
+            \_ ->
+                start
+                    |> ProgramTest.update Main.HidePressed
+                    |> ProgramTest.update Main.RevertPressed
+                    |> ProgramTest.ensureViewHas [ Selector.id "scroller", Selector.class "invisible" ]
+                    |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) (Event.input "mine")
+                    |> ProgramTest.update Main.RevertPressed
+                    |> ProgramTest.expectView (Query.find [ Selector.id "scroller" ] >> Query.hasNot [ Selector.class "invisible" ])
+        , test "the status says everything the shader still needs" <|
+            \_ ->
+                let
+                    code =
+                        "struct U {\n    volume: f32, // @mic.volume\n}\n@group(0) @binding(0) var<uniform> u: U;\n" ++ good
+                in
+                start
+                    |> ProgramTest.ensureViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Starting the GPU…") ]
+                    |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) (Event.input code)
+                    |> interop [ ( "tag", Encode.string "AcquireGpuOk" ), ( "gpu", Encode.null ) ]
+                    |> ProgramTest.ensureViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Compiling the shader…") ]
+                    |> interop [ ( "tag", Encode.string "CompileShaderOk" ), ( "code", Encode.string code ), ( "pipeline", Encode.null ) ]
+                    |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Pick a camera · Pick a microphone") ]
         , test "the status bar items have a tooltip with their label and shortcut" <|
             \_ ->
                 start
@@ -199,9 +264,9 @@ suite =
                                         >> Query.has (List.map (\key -> Selector.containing [ Selector.tag "kbd", Selector.containing [ Selector.text key ] ]) keys)
                                     )
                             )
-                            [ ( "no camera", [ "Right ⌥", "C" ] )
-                            , ( "no microphone", [ "Right ⌥", "M" ] )
-                            , ( "share a tab", [ "Right ⌥", "T" ] )
+                            [ ( "No camera", [ "Right ⌥", "C" ] )
+                            , ( "No microphone", [ "Right ⌥", "M" ] )
+                            , ( "Share a tab", [ "Right ⌥", "T" ] )
                             , ( "Render", [ "⌘", "↵" ] )
                             , ( "Keyboard shortcuts", [ "⌘", "K" ] )
                             ]
@@ -220,6 +285,25 @@ suite =
 interop : List ( String, Encode.Value ) -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg) -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg)
 interop fields =
     ProgramTest.update (Main.GotInterop (Decode.decodeValue (TsDecode.decoder Interop.interop.toElm) (Encode.object fields)))
+
+
+pressedR : { meta : Bool, shift : Bool } -> Event.Event Main.Msg
+pressedR { meta, shift } =
+    Main.view (Tuple.first (Main.init Encode.null))
+        |> Query.fromHtml
+        |> Query.find [ Selector.id "editor" ]
+        |> Event.simulate
+            (Event.custom "keydown"
+                (Encode.object
+                    [ ( "altKey", Encode.bool True )
+                    , ( "metaKey", Encode.bool meta )
+                    , ( "shiftKey", Encode.bool shift )
+                    , ( "repeat", Encode.bool False )
+                    , ( "code", Encode.string "KeyR" )
+                    , ( "key", Encode.string "®" )
+                    ]
+                )
+            )
 
 
 fault : Int -> Int -> Int -> Encode.Value
@@ -246,6 +330,23 @@ answered =
 patched : ProgramTest Main.Model Main.Msg (Cmd Main.Msg)
 patched =
     answered asked
+
+
+good : String
+good =
+    "@group(0) @binding(1) var cam: texture_external; // @cam.frame"
+
+
+restored : ProgramTest Main.Model Main.Msg (Cmd Main.Msg)
+restored =
+    startWith { draft = Encode.string "draft", good = Encode.string good }
+        |> interop [ ( "tag", Encode.string "AcquireGpuOk" ), ( "gpu", Encode.null ) ]
+        |> interop [ ( "tag", Encode.string "CompileShaderOk" ), ( "code", Encode.string good ), ( "pipeline", Encode.null ) ]
+
+
+camera : Query.Single Main.Msg -> Expect.Expectation
+camera =
+    Query.find [ Selector.attribute (Html.Attributes.attribute "aria-label" "No camera") ] >> Query.has [ Selector.class "text-yellow-400" ]
 
 
 signIn : ProgramTest Main.Model Main.Msg (Cmd Main.Msg) -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg)

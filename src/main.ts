@@ -24,6 +24,16 @@ type Tab = Mic & {
 
 //-- INIT
 
+let draft: string | null = null;
+let good: string | null = null;
+
+try {
+  draft = localStorage.getItem("editor.draft");
+  good = localStorage.getItem("editor.good");
+} catch (error) {
+  console.error(error);
+}
+
 const {
   ports: {
     interopToElm: { send },
@@ -31,7 +41,7 @@ const {
   },
 } = Elm.Main.init({
   node: document.getElementById("app"),
-  flags: null,
+  flags: { draft, good },
 });
 
 //-- PORTS:SUBSCRIBE

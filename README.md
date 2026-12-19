@@ -28,8 +28,11 @@ Comments in the shader feed its uniforms and textures:
 | `⌘↵` | Render the shader |
 | `⌥↵` | Ask OpenAI to do what the comment under the caret says, or cancel it |
 | `⇥` / `⇧⇥` | Indent or outdent the selected lines |
+| `⌘/` | Comment or uncomment the selected lines |
 | `⌘D` | Select the word under the caret, then its next occurrence |
 | `⌘E` | Hide or show the editor |
+| `⌥R` | Go back to the last rendered code |
+| `⌥⇧R` | Reset the editor to the demo code |
 | `⌘K` | Show the keyboard shortcuts |
 
 ## Development

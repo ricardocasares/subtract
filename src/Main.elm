@@ -48,6 +48,7 @@ main =
 
 type alias Model =
     { code : String
+    , good : String
     , caret : Int
     , cursors : Cursors
     , history : List Marks
@@ -175,8 +176,13 @@ type Draft
 
 
 init : Decode.Value -> ( Model, Cmd Msg )
-init _ =
-    ( { code = shader
+init flags =
+    let
+        saved =
+            Result.withDefault { draft = Nothing, good = Nothing } (InteropPorts.decodeFlags flags)
+    in
+    ( { code = Maybe.withDefault shader saved.draft
+      , good = Maybe.withDefault shader saved.good
       , caret = 0
       , cursors = Single
       , history = []
@@ -202,9 +208,24 @@ init _ =
     )
 
 
-keys : { settings : String, session : String }
+keys : { settings : String, session : String, draft : String, good : String }
 keys =
-    { settings = "openai.settings", session = "openai.session" }
+    { settings = "openai.settings", session = "openai.session", draft = "editor.draft", good = "editor.good" }
+
+
+save : String -> String -> Cmd Msg
+save key code =
+    InteropPorts.fromElm
+        (Interop.WriteLocalStorage
+            { key = key
+            , value =
+                if code == shader then
+                    Nothing
+
+                else
+                    Just code
+            }
+        )
 
 
 shader : String
@@ -509,6 +530,15 @@ stream input =
             picked.stream
 
 
+launch : { handle : Interop.Gpu, rendered : Maybe Rendered, draft : Draft } -> String -> Interop.Pipeline -> Model -> ( Model, Cmd Msg )
+launch acquired code pipeline model =
+    let
+        ( settled, cmd ) =
+            settle { model | good = code, gpu = Acquired { acquired | rendered = Just (render code pipeline) } }
+    in
+    ( settled, Cmd.batch [ cmd, save keys.good code ] )
+
+
 settle : Model -> ( Model, Cmd Msg )
 settle model =
     let
@@ -651,6 +681,7 @@ type Msg
     | Revealed (Result Browser.Dom.Error ())
     | RenderPressed
     | TabPressed Indent.Edit
+    | CommentPressed Indent.Edit
     | AskPressed { prompt : Maybe String, code : String }
     | CancelPressed
     | GotPatches (Result String (List Assist.Patch))
@@ -663,6 +694,9 @@ type Msg
     | OptionChanged Modifier
     | KeyRepeated
     | HidePressed
+    | RevertPressed
+    | ResetPressed
+    | ResetReady { code : String, caret : Int }
     | EditorFocused (Result Browser.Dom.Error ())
     | HelpPressed
     | HelpDismissed
@@ -712,8 +746,8 @@ update msg model =
                             Declined _ ->
                                 assisted Resting moved
 
-                            Proposed { base } ->
-                                if base == code then
+                            Proposed proposal ->
+                                if patched proposal == code then
                                     assisted Resting moved
 
                                 else
@@ -724,9 +758,9 @@ update msg model =
 
                     landed =
                         case assist model.openai of
-                            Proposed { base } ->
-                                if base == model.code then
-                                    reveal "change"
+                            Proposed proposal ->
+                                if patched proposal == code then
+                                    reveal ("line-" ++ String.fromInt (Cursor.position proposal.plan.from code).line)
 
                                 else
                                     Cmd.none
@@ -745,11 +779,11 @@ update msg model =
                                     _ ->
                                         Acquired { acquired | draft = Checking }
                           }
-                        , Cmd.batch [ compile acquired.handle code, landed ]
+                        , Cmd.batch [ compile acquired.handle code, save keys.draft code, landed ]
                         )
 
                     _ ->
-                        ( changed, landed )
+                        ( changed, Cmd.batch [ save keys.draft code, landed ] )
 
         Unwound code ->
             let
@@ -824,6 +858,9 @@ update msg model =
 
         TabPressed { from, to, text, start, end } ->
             ( model, InteropPorts.fromElm (Interop.ReplaceText { id = "editor", from = from, to = to, text = text, start = start, end = end }) )
+
+        CommentPressed edit ->
+            update (TabPressed edit) model
 
         CancelPressed ->
             case assist model.openai of
@@ -902,17 +939,10 @@ update msg model =
                 ( Acquired acquired, True ) ->
                     case acquired.draft of
                         Valid pipeline ->
-                            settle (accepted { model | gpu = Acquired { acquired | rendered = Just (render model.code pipeline) } })
+                            launch acquired model.code pipeline model
 
                         _ ->
                             ( { model | gpu = Acquired { acquired | draft = Rendering } }, Cmd.none )
-
-                ( Acquired { rendered }, False ) ->
-                    if Maybe.map .code rendered == Just model.code then
-                        ( accepted model, Cmd.none )
-
-                    else
-                        ( model, Cmd.none )
 
                 _ ->
                     ( model, Cmd.none )
@@ -1021,6 +1051,20 @@ update msg model =
 
                 Covered ->
                     ( { model | editor = Shown }, Task.attempt EditorFocused (Browser.Dom.focus "editor") )
+
+        RevertPressed ->
+            replace { code = model.good, caret = min model.caret (String.length model.good) } model
+
+        ResetPressed ->
+            replace { code = shader, caret = 0 } model
+
+        ResetReady { code, caret } ->
+            ( model
+            , Cmd.batch
+                [ InteropPorts.fromElm (Interop.ReplaceText { id = "editor", from = 0, to = String.length model.code, text = code, start = caret, end = caret })
+                , reveal ("line-" ++ String.fromInt (Cursor.position caret code).line)
+                ]
+            )
 
         EditorFocused _ ->
             ( model, Cmd.none )
@@ -1176,28 +1220,38 @@ update msg model =
 
         GotInterop (Ok (Interop.AcquireGpuOk { gpu })) ->
             ( { model | gpu = Acquired { handle = gpu, rendered = Nothing, draft = Checking } }
-            , compile gpu model.code
+            , compile gpu model.good
             )
 
         GotInterop (Ok (Interop.AcquireGpuErr { error })) ->
             ( { model | gpu = Unavailable error }, Cmd.none )
 
         GotInterop (Ok (Interop.CompileShaderOk { pipeline, code })) ->
-            case ( model.gpu, code == model.code ) of
-                ( Acquired acquired, True ) ->
-                    let
-                        shown =
-                            { model | gpu = Acquired { acquired | rendered = Just (render code pipeline), draft = Valid pipeline } }
-                    in
-                    case ( acquired.rendered, acquired.draft ) of
-                        ( _, Rendering ) ->
-                            settle (accepted shown)
+            case model.gpu of
+                Acquired acquired ->
+                    case ( code == model.code, acquired.rendered, acquired.draft ) of
+                        ( True, _, Rendering ) ->
+                            launch { acquired | draft = Valid pipeline } code pipeline model
 
-                        ( Nothing, _ ) ->
-                            settle shown
+                        ( True, Nothing, _ ) ->
+                            launch { acquired | draft = Valid pipeline } code pipeline model
 
-                        _ ->
+                        ( True, Just _, _ ) ->
                             ( { model | gpu = Acquired { acquired | draft = Valid pipeline } }, Cmd.none )
+
+                        ( False, Nothing, _ ) ->
+                            if code == model.good then
+                                let
+                                    ( launched, cmd ) =
+                                        launch acquired code pipeline model
+                                in
+                                ( launched, Cmd.batch [ cmd, compile acquired.handle model.code ] )
+
+                            else
+                                ( model, Cmd.none )
+
+                        ( False, Just _, _ ) ->
+                            ( model, Cmd.none )
 
                 _ ->
                     ( model, Cmd.none )
@@ -1206,6 +1260,13 @@ update msg model =
             case ( model.gpu, code == model.code ) of
                 ( Acquired acquired, True ) ->
                     ( { model | gpu = Acquired { acquired | draft = Invalid { error = error, faults = faults } } }, Cmd.none )
+
+                ( Acquired { handle, rendered }, False ) ->
+                    if rendered == Nothing && code == model.good then
+                        ( model, compile handle model.code )
+
+                    else
+                        ( model, Cmd.none )
 
                 _ ->
                     ( model, Cmd.none )
@@ -1326,9 +1387,9 @@ update msg model =
 
         GotInterop (Ok (Interop.ReplaceTextErr _)) ->
             case assist model.openai of
-                Proposed { base, plan } ->
-                    if base == model.code then
-                        update (CodeChanged (String.left plan.from base ++ plan.text ++ String.dropLeft plan.to base)) model
+                Proposed proposal ->
+                    if proposal.base == model.code then
+                        update (CodeChanged (patched proposal)) model
 
                     else
                         ( model, Cmd.none )
@@ -1373,6 +1434,15 @@ beside code selection cursors =
 select : Cursor.Range -> Cmd Msg
 select { start, end } =
     InteropPorts.fromElm (Interop.ReplaceText { id = "editor", from = start, to = start, text = "", start = start, end = end })
+
+
+replace : { code : String, caret : Int } -> Model -> ( Model, Cmd Msg )
+replace target model =
+    if model.code == target.code then
+        ( model, Cmd.none )
+
+    else
+        ( { model | editor = Shown }, Task.attempt (\_ -> ResetReady target) (Browser.Dom.focus "editor") )
 
 
 reveal : String -> Cmd Msg
@@ -1434,14 +1504,9 @@ assisted changed model =
             model
 
 
-accepted : Model -> Model
-accepted model =
-    case assist model.openai of
-        Proposed _ ->
-            assisted Resting model
-
-        _ ->
-            model
+patched : { base : String, plan : Assist.Plan } -> String
+patched { base, plan } =
+    String.left plan.from base ++ plan.text ++ String.dropLeft plan.to base
 
 
 copied : Clipboard -> Model -> Model
@@ -1571,7 +1636,7 @@ subscriptions model =
     Sub.batch
         [ Sub.map GotInterop InteropPorts.toElm
         , Browser.Events.onResize Resized
-        , Browser.Events.onKeyDown (Decode.oneOf [ rightOption Held, cycle, hide, summon ])
+        , Browser.Events.onKeyDown (Decode.oneOf [ rightOption Held, cycle, hide, reset, summon ])
         , Browser.Events.onKeyUp (rightOption Released)
         , Browser.Events.onVisibilityChange (\_ -> OptionChanged Released)
         , Browser.Events.onMouseMove (Decode.map2 MouseMoved (Decode.field "clientX" Decode.float) (Decode.field "clientY" Decode.float))
@@ -1605,7 +1670,7 @@ view model =
             []
         , div [ id "scroller", class "relative flex-1 overflow-auto bg-black/40", classList [ ( "invisible", model.editor == Covered ) ] ]
             [ div [ class "grid min-h-full grid-cols-1 text-sm break-words" ]
-                [ Html.Lazy.lazy3 gutter (faulty model.gpu) (original model) model.code
+                [ Html.Lazy.lazy3 gutter (faulty model.gpu) model.good model.code
                 , Html.Lazy.lazy2 carets model.code model.cursors
                 , Html.Lazy.lazy highlight model.code
                 , Html.Lazy.lazy2 squiggles (faulty model.gpu) model.code
@@ -1619,7 +1684,7 @@ view model =
                      , on "selectionchange" (Decode.map SelectionChanged head)
                      , custom "keydown"
                         (Decode.oneOf
-                            [ Decode.map (\msg -> { message = msg, stopPropagation = True, preventDefault = True }) (Decode.oneOf [ cycle, hide ])
+                            [ Decode.map (\msg -> { message = msg, stopPropagation = True, preventDefault = True }) (Decode.oneOf [ cycle, hide, reset ])
                             , Decode.map (\( msg, prevent ) -> { message = msg, stopPropagation = False, preventDefault = prevent }) keydown
                             ]
                         )
@@ -1645,7 +1710,7 @@ view model =
             [ div [ class "flex shrink-0 items-center gap-0.5" ]
                 [ case status model of
                     Ready ->
-                        tip "ok" Nothing (span [ class "mx-1.5 size-2 rounded-full bg-green-400", attribute "role" "img", attribute "aria-label" "ok" ] [])
+                        tip "Shader running" Nothing (span [ class "mx-1.5 size-2 rounded-full bg-green-400", attribute "role" "img", attribute "aria-label" "Shader running" ] [])
 
                     Busy message ->
                         tip message Nothing (span [ class "mx-1.5 size-2 rounded-full bg-yellow-400", attribute "role" "img", attribute "aria-label" message ] [])
@@ -1711,7 +1776,10 @@ tip label shortcut item =
             (span [ class "min-w-0 wrap-anywhere whitespace-pre-wrap" ] [ text label ]
                 :: List.map combo (List.filterMap identity [ shortcut ])
             )
-        |> Tooltip.toHtml []
+        |> Tooltip.toHtml
+            [ class "max-w-[min(28rem,calc(100vw-1rem))]! gap-4! rounded-lg! border bg-black! px-3! text-sm! text-foreground! [&+[data-slot=tooltip-arrow]]:hidden!"
+            , class "**:data-[slot=kbd-group]:shrink-0 **:data-[slot=kbd]:shrink-0 **:data-[slot=kbd]:whitespace-nowrap **:data-[slot=kbd]:h-auto! **:data-[slot=kbd]:min-w-0! **:data-[slot=kbd]:bg-transparent! **:data-[slot=kbd]:p-0! **:data-[slot=kbd]:text-sm! **:data-[slot=kbd]:font-normal! **:data-[slot=kbd]:text-muted-foreground!"
+            ]
 
 
 shortcuts : Help -> Html Msg
@@ -1733,8 +1801,11 @@ shortcuts help =
                     , ( ( "⌥", [ "↵" ] ), "Ask Open AI about the comment, or cancel" )
                     , ( ( "⇥", [] ), "Indent the selected lines" )
                     , ( ( "⇧", [ "⇥" ] ), "Outdent the selected lines" )
+                    , ( ( "⌘", [ "/" ] ), "Comment or uncomment the selected lines" )
                     , ( ( "⌘", [ "D" ] ), "Select the word, then its next occurrence" )
                     , ( ( "⌘", [ "E" ] ), "Hide or show the editor" )
+                    , ( ( "⌥", [ "R" ] ), "Go back to the last rendered code" )
+                    , ( ( "⌥", [ "⇧", "R" ] ), "Reset the editor to the demo code" )
                     , ( ( "⌘", [ "K" ] ), "Show these shortcuts" )
                     , ( ( "Right ⌥", [ "C" ] ), "Switch to the next camera" )
                     , ( ( "Right ⌥", [ "M" ] ), "Switch to the next microphone" )
@@ -1760,27 +1831,14 @@ faulty gpu =
             []
 
 
-original : Model -> String
-original model =
-    case assist model.openai of
-        Proposed { base } ->
-            base
-
-        _ ->
-            model.code
-
-
 gutter : List Interop.Fault -> String -> String -> Html msg
-gutter faults base code =
+gutter faults good code =
     let
         { added, deleted } =
-            Diff.lines base code
+            Diff.lines good code
 
         numbered =
             String.split "\n" code
-
-        first =
-            Maybe.map (min (List.length numbered)) (List.minimum (added ++ deleted))
 
         wedge place =
             span [ class "absolute left-0 border-y-4 border-l-6 border-y-transparent border-l-red-400", class place ] []
@@ -1788,15 +1846,7 @@ gutter faults base code =
     pre [ id "gutter", class "pointer-events-none col-start-1 row-start-1 py-4 whitespace-pre-wrap text-transparent", attribute "aria-hidden" "true" ]
         (List.indexedMap
             (\index line ->
-                div
-                    (class "relative min-h-[1lh] pr-4 pl-16"
-                        :: (if first == Just (index + 1) then
-                                [ id "change" ]
-
-                            else
-                                []
-                           )
-                    )
+                div [ id ("line-" ++ String.fromInt (index + 1)), class "relative min-h-[1lh] pr-4 pl-16" ]
                     [ if List.any (\fault -> fault.line == index + 1) faults then
                         span [ class "absolute top-[calc(0.5lh-0.25rem)] left-1.5 size-2 rounded-full bg-red-400" ] []
 
@@ -2025,7 +2075,7 @@ toggle on off name key pressed used input =
                     Nothing
 
         label =
-            Maybe.withDefault ("no " ++ name) (Maybe.map Tuple.second chosen)
+            Maybe.withDefault ("No " ++ name) (Maybe.map Tuple.second chosen)
     in
     tip label (Just ( "Right ⌥", [ key ] )) <|
         button
@@ -2101,10 +2151,10 @@ share used flow =
         label =
             case flow of
                 Open _ ->
-                    "stop sharing the tab"
+                    "Stop sharing the tab"
 
                 _ ->
-                    "share a tab"
+                    "Share a tab"
     in
     tip label (Just ( "Right ⌥", [ "T" ] )) <|
         button
@@ -2154,6 +2204,12 @@ keydown =
 
                     ( True, "d" ) ->
                         Decode.map3 (\content start end -> ( OccurrencePressed { value = content, start = start, end = end }, True ))
+                            (Decode.at [ "target", "value" ] Decode.string)
+                            (Decode.at [ "target", "selectionStart" ] Decode.int)
+                            (Decode.at [ "target", "selectionEnd" ] Decode.int)
+
+                    ( True, "/" ) ->
+                        Decode.map3 (\content start end -> ( CommentPressed (Indent.comment { value = content, start = start, end = end }), True ))
                             (Decode.at [ "target", "value" ] Decode.string)
                             (Decode.at [ "target", "selectionStart" ] Decode.int)
                             (Decode.at [ "target", "selectionEnd" ] Decode.int)
@@ -2299,6 +2355,31 @@ hide =
             )
 
 
+reset : Decode.Decoder Msg
+reset =
+    Decode.map5 (\alt meta shift repeat code -> ( ( alt, meta, code ), repeat, shift ))
+        (Decode.field "altKey" Decode.bool)
+        (Decode.field "metaKey" Decode.bool)
+        (Decode.field "shiftKey" Decode.bool)
+        (Decode.field "repeat" Decode.bool)
+        (Decode.field "code" Decode.string)
+        |> Decode.andThen
+            (\pressed ->
+                case pressed of
+                    ( ( True, False, "KeyR" ), True, _ ) ->
+                        Decode.succeed KeyRepeated
+
+                    ( ( True, False, "KeyR" ), False, True ) ->
+                        Decode.succeed ResetPressed
+
+                    ( ( True, False, "KeyR" ), False, False ) ->
+                        Decode.succeed RevertPressed
+
+                    _ ->
+                        Decode.fail "not a shortcut"
+            )
+
+
 summon : Decode.Decoder Msg
 summon =
     Decode.map3 (\meta repeat code -> ( meta, repeat, code ))
@@ -2329,13 +2410,13 @@ status : Model -> Status
 status model =
     case ( assist model.openai, health model ) of
         ( Declined message, _ ) ->
-            Broken ("openai: " ++ message)
+            Broken ("Open AI: " ++ message)
 
         ( Asking _, Ready ) ->
-            Busy "asking openai…"
+            Busy "Asking Open AI…"
 
         ( Asking _, Busy other ) ->
-            Busy ("asking openai…, " ++ other)
+            Busy ("Asking Open AI… · " ++ other)
 
         ( _, other ) ->
             other
@@ -2345,10 +2426,10 @@ health : Model -> Status
 health model =
     case model.gpu of
         Acquiring ->
-            Busy "acquiring gpu…"
+            Busy "Starting the GPU…"
 
         Unavailable error ->
-            Broken ("webgpu unavailable: " ++ error)
+            Broken ("WebGPU unavailable: " ++ error)
 
         Acquired { rendered, draft } ->
             case ( draft, rendered ) of
@@ -2356,33 +2437,33 @@ health model =
                     Broken error
 
                 ( _, Nothing ) ->
-                    Busy "compiling…"
+                    Busy "Compiling the shader…"
 
                 ( _, Just _ ) ->
                     case ( ( stream model.cam, stream model.mic ), model.tab, model.openai ) of
                         ( ( Failed message, _ ), _, _ ) ->
-                            Broken ("cam: " ++ message)
+                            Broken ("Camera: " ++ message)
 
                         ( ( _, Failed message ), _, _ ) ->
-                            Broken ("mic: " ++ message)
+                            Broken ("Microphone: " ++ message)
 
                         ( _, Failed message, _ ) ->
-                            Broken ("tab: " ++ message)
+                            Broken ("Shared tab: " ++ message)
 
                         ( _, _, Refused message ) ->
-                            Broken ("openai: " ++ message)
+                            Broken ("Open AI: " ++ message)
 
                         _ ->
                             let
                                 used =
                                     usage model.gpu
                             in
-                            case List.filterMap identity [ pending "camera" (need used.cam (stream model.cam)), pending "microphone" (need used.mic (stream model.mic)), pending "tab" (need used.tab model.tab), silent used.sound model.tab ] of
+                            case List.filterMap identity [ pending "Pick a camera" "Opening the camera…" (need used.cam (stream model.cam)), pending "Pick a microphone" "Opening the microphone…" (need used.mic (stream model.mic)), pending "Share a tab" "Waiting for a tab…" (need used.tab model.tab), silent used.sound model.tab ] of
                                 [] ->
                                     Ready
 
                                 hints ->
-                                    Busy (String.join ", " hints)
+                                    Busy (String.join " · " hints)
 
 
 silent : Bool -> Stream { handle : Interop.Tab, audio : Interop.Sound } -> Maybe String
@@ -2394,20 +2475,20 @@ silent used flow =
                     Nothing
 
                 Interop.Silent ->
-                    Just "tab shared without audio"
+                    Just "The shared tab has no audio"
 
         _ ->
             Nothing
 
 
-pending : String -> Need -> Maybe String
-pending name wanted =
+pending : String -> String -> Need -> Maybe String
+pending missing opening wanted =
     case wanted of
         Pending ->
-            Just ("opening " ++ name ++ "…")
+            Just opening
 
         Missing ->
-            Just ("pick a " ++ name)
+            Just missing
 
         Idle ->
             Nothing

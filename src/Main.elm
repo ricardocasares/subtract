@@ -1500,7 +1500,7 @@ subscriptions model =
     Sub.batch
         [ Sub.map GotInterop InteropPorts.toElm
         , Browser.Events.onResize Resized
-        , Browser.Events.onKeyDown (Decode.oneOf [ rightOption Held, cycle, hide ])
+        , Browser.Events.onKeyDown (Decode.oneOf [ rightOption Held, cycle, hide, summon ])
         , Browser.Events.onKeyUp (rightOption Released)
         , Browser.Events.onVisibilityChange (\_ -> OptionChanged Released)
         , Browser.Events.onMouseMove (Decode.map2 MouseMoved (Decode.field "clientX" Decode.float) (Decode.field "clientY" Decode.float))
@@ -1638,6 +1638,7 @@ shortcuts help =
                     , ( ( "⇧", [ "⇥" ] ), "Outdent the selected lines" )
                     , ( ( "⌘", [ "D" ] ), "Select the word under the caret, then its next occurrence, to edit them together" )
                     , ( ( "⌘", [ "E" ] ), "Hide or show the editor" )
+                    , ( ( "⌘", [ "K" ] ), "Show these shortcuts" )
                     , ( ( "Right ⌥", [ "C" ] ), "Switch to the next camera" )
                     , ( ( "Right ⌥", [ "M" ] ), "Switch to the next microphone" )
                     , ( ( "Right ⌥", [ "T" ] ), "Share a tab, or stop sharing it" )
@@ -2105,6 +2106,26 @@ hide =
                         Decode.succeed HidePressed
 
                     ( True, True, "KeyE" ) ->
+                        Decode.succeed KeyRepeated
+
+                    _ ->
+                        Decode.fail "not a shortcut"
+            )
+
+
+summon : Decode.Decoder Msg
+summon =
+    Decode.map3 (\meta repeat code -> ( meta, repeat, code ))
+        (Decode.field "metaKey" Decode.bool)
+        (Decode.field "repeat" Decode.bool)
+        (Decode.field "code" Decode.string)
+        |> Decode.andThen
+            (\pressed ->
+                case pressed of
+                    ( True, False, "KeyK" ) ->
+                        Decode.succeed HelpPressed
+
+                    ( True, True, "KeyK" ) ->
                         Decode.succeed KeyRepeated
 
                     _ ->

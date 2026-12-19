@@ -30,6 +30,7 @@ Comments in the shader feed its uniforms and textures:
 | `⇥` / `⇧⇥` | Indent or outdent the selected lines |
 | `⌘D` | Select the word under the caret, then its next occurrence |
 | `⌘E` | Hide or show the editor |
+| `⌘K` | Show the keyboard shortcuts |
 
 ## Development
 

@@ -539,10 +539,10 @@ usage gpu =
                 Just { uniforms, bindings } ->
                     let
                         sound =
-                            List.any (\{ source } -> source == Uniform.TabVolume || source == Uniform.TabBands) uniforms
+                            List.any (\{ source } -> source == Uniform.TabVolume || source == Uniform.TabBands || source == Uniform.TabBpm) uniforms
                     in
                     { cam = List.any (\{ resource } -> resource == Uniform.CamFrame) bindings
-                    , mic = List.any (\{ source } -> source == Uniform.MicVolume || source == Uniform.MicBands) uniforms
+                    , mic = List.any (\{ source } -> source == Uniform.MicVolume || source == Uniform.MicBands || source == Uniform.MicBpm) uniforms
                     , tab = sound || List.any (\{ resource } -> resource == Uniform.TabFrame) bindings
                     , sound = sound
                     }
@@ -939,11 +939,18 @@ update msg model =
 
                                                         Uniform.TabBands ->
                                                             Nothing
+
+                                                        Uniform.MicBpm ->
+                                                            Nothing
+
+                                                        Uniform.TabBpm ->
+                                                            Nothing
                                                     )
                                             )
                                             uniforms
                                     , volumes = audio Uniform.MicVolume (open (stream model.mic)) uniforms ++ audio Uniform.TabVolume shared uniforms
                                     , bands = audio Uniform.MicBands (open (stream model.mic)) uniforms ++ audio Uniform.TabBands shared uniforms
+                                    , tempos = audio Uniform.MicBpm (open (stream model.mic)) uniforms ++ audio Uniform.TabBpm shared uniforms
                                     , cams = bound.cams
                                     , tabs = bound.tabs
                                     , samplers = bound.samplers

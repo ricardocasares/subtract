@@ -4,7 +4,7 @@
 
 A WGSL shader editor that renders the shader behind the code, using WebGPU.
 
-Live at <https://subtract-lilac.vercel.app>. It needs a browser with WebGPU.
+Live at <https://getsubtract.vercel.app/>. It needs a browser with WebGPU.
 
 ## Uniforms
 
@@ -15,8 +15,8 @@ Comments in the shader feed its uniforms and textures:
 | `// @time` | Elapsed time |
 | `// @mouse` | Pointer position |
 | `// @resolution` | Canvas size |
-| `// @mic.volume`, `// @mic.bands` | Microphone audio |
-| `// @tab.volume`, `// @tab.bands` | Audio of a shared tab |
+| `// @mic.volume`, `// @mic.bands`, `// @mic.bpm` | Microphone audio |
+| `// @tab.volume`, `// @tab.bands`, `// @tab.bpm` | Audio of a shared tab |
 | `// @cam.frame` | Camera texture |
 | `// @tab.frame` | Shared tab texture |
 | `// @sampler` | Texture sampler |

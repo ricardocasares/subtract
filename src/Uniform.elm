@@ -23,6 +23,8 @@ type Source
     | MicBands
     | TabVolume
     | TabBands
+    | MicBpm
+    | TabBpm
 
 
 type alias Binding =
@@ -192,6 +194,12 @@ size found =
         TabBands ->
             3
 
+        MicBpm ->
+            1
+
+        TabBpm ->
+            1
+
 
 source : String -> Maybe Source
 source word =
@@ -216,6 +224,12 @@ source word =
 
         "@tab.bands" ->
             Just TabBands
+
+        "@mic.bpm" ->
+            Just MicBpm
+
+        "@tab.bpm" ->
+            Just TabBpm
 
         _ ->
             Nothing

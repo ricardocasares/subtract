@@ -47,7 +47,7 @@ sound (TabHandle value) =
 type FromElm
     = AcquireGpu { canvas : String }
     | CompileShader { gpu : Gpu, code : String, cams : List Int, samplers : List Int }
-    | Draw { gpu : Gpu, pipeline : Pipeline, uniforms : List { offset : Int, scalar : Uniform.Scalar, values : List Float }, cams : List { binding : Int, cam : Cam }, tabs : List { binding : Int, tab : Tab }, samplers : List Int, volumes : List { offset : Int, audio : Mic }, bands : List { offset : Int, audio : Mic } }
+    | Draw { gpu : Gpu, pipeline : Pipeline, uniforms : List { offset : Int, scalar : Uniform.Scalar, values : List Float }, cams : List { binding : Int, cam : Cam }, tabs : List { binding : Int, tab : Tab }, samplers : List Int, volumes : List { offset : Int, audio : Mic }, bands : List { offset : Int, audio : Mic }, tempos : List { offset : Int, audio : Mic } }
     | ListDevices { kind : Kind }
     | AcquireCam { device : String }
     | ReleaseCam { cam : Cam }
@@ -197,6 +197,7 @@ fromElm =
                 , TsEncode.required "samplers" .samplers (TsEncode.list TsEncode.int)
                 , TsEncode.required "volumes" .volumes (TsEncode.list audio)
                 , TsEncode.required "bands" .bands (TsEncode.list audio)
+                , TsEncode.required "tempos" .tempos (TsEncode.list audio)
                 ]
             )
         |> TsEncode.variantTagged "ListDevices"

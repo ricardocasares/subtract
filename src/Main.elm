@@ -7,7 +7,7 @@ import Browser.Events
 import Codex
 import Cursor
 import Html exposing (Html, button, canvas, dd, div, dl, dt, footer, pre, span, text, textarea)
-import Html.Attributes exposing (attribute, class, classList, disabled, height, href, id, rel, spellcheck, target, title, type_, value, width)
+import Html.Attributes exposing (attribute, class, classList, disabled, height, href, id, rel, spellcheck, target, type_, value, width)
 import Html.Events exposing (custom, on, onClick, onMouseDown)
 import Html.Lazy
 import Http
@@ -26,6 +26,7 @@ import UI.DropdownMenu as DropdownMenu
 import UI.Kbd as Kbd
 import UI.Separator as Separator
 import UI.Spinner as Spinner
+import UI.Tooltip as Tooltip
 import Uniform
 import Wgsl
 
@@ -1608,17 +1609,17 @@ view model =
             [ div [ class "flex shrink-0 items-center gap-0.5" ]
                 [ case status model of
                     Ready ->
-                        span [ class "mx-1.5 size-2 rounded-full bg-green-400", title "ok" ] []
+                        tip "ok" Nothing (span [ class "mx-1.5 size-2 rounded-full bg-green-400", attribute "role" "img", attribute "aria-label" "ok" ] [])
 
                     Busy message ->
-                        span [ class "mx-1.5 size-2 rounded-full bg-yellow-400", title message ] []
+                        tip message Nothing (span [ class "mx-1.5 size-2 rounded-full bg-yellow-400", attribute "role" "img", attribute "aria-label" message ] [])
 
                     Broken message ->
-                        span [ class "mx-1.5 size-2 rounded-full bg-red-400", title message ] []
+                        tip message Nothing (span [ class "mx-1.5 size-2 rounded-full bg-red-400", attribute "role" "img", attribute "aria-label" message ] [])
                 , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
-                , toggle Phosphor.videoCamera Phosphor.videoCameraSlash "camera" CamPressed (usage model.gpu).cam model.cam
+                , toggle Phosphor.videoCamera Phosphor.videoCameraSlash "camera" "C" CamPressed (usage model.gpu).cam model.cam
                 , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
-                , toggle Phosphor.microphone Phosphor.microphoneSlash "microphone" MicPressed (usage model.gpu).mic model.mic
+                , toggle Phosphor.microphone Phosphor.microphoneSlash "microphone" "M" MicPressed (usage model.gpu).mic model.mic
                 , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
                 , share (usage model.gpu).tab model.tab
                 ]
@@ -1627,25 +1628,43 @@ view model =
                 , text "subtract"
                 ]
             , div [ class "flex shrink-0 items-center gap-0.5" ]
-                [ button
-                    (Button.toAttributes (Button.new |> Button.ghost |> Button.extraSmall)
-                        ++ [ class "rounded-sm! px-1.5! text-sm! font-normal!", type_ "button", title "Render", disabled (not (applicable model)), onClick RenderPressed ]
-                    )
-                    [ text "⌘↵" ]
+                [ tip "Render" (Just ( "⌘", [ "↵" ] )) <|
+                    button
+                        (Button.toAttributes (Button.new |> Button.ghost |> Button.extraSmall)
+                            ++ [ class "rounded-sm! px-1.5! text-sm! font-normal!", type_ "button", attribute "aria-label" "Render", disabled (not (applicable model)), onClick RenderPressed ]
+                        )
+                        [ text "⌘↵" ]
                 , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
                 , provider model.openai
                 , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
-                , button
-                    [ type_ "button"
-                    , class "flex h-6 items-center rounded-sm px-1 outline-none hover:bg-muted hover:text-foreground"
-                    , title "Keyboard shortcuts"
-                    , onClick HelpPressed
-                    ]
-                    [ Phosphor.keyboard Phosphor.Regular |> Phosphor.withClass "size-4" |> Phosphor.toHtml [] ]
+                , tip "Keyboard shortcuts" (Just ( "⌘", [ "K" ] )) <|
+                    button
+                        [ type_ "button"
+                        , class "flex h-6 items-center rounded-sm px-1 outline-none hover:bg-muted hover:text-foreground"
+                        , attribute "aria-label" "Keyboard shortcuts"
+                        , onClick HelpPressed
+                        ]
+                        [ Phosphor.keyboard Phosphor.Regular |> Phosphor.withClass "size-4" |> Phosphor.toHtml [] ]
                 ]
             ]
         , shortcuts model.help
         ]
+
+
+combo : ( String, List String ) -> Html msg
+combo ( key, rest ) =
+    List.foldl Kbd.key (Kbd.new |> Kbd.key key) rest |> Kbd.toHtml []
+
+
+tip : String -> Maybe ( String, List String ) -> Html msg -> Html msg
+tip label shortcut item =
+    Tooltip.new
+        |> Tooltip.trigger item
+        |> Tooltip.content
+            (span [ class "min-w-0 wrap-anywhere whitespace-pre-wrap" ] [ text label ]
+                :: List.map combo (List.filterMap identity [ shortcut ])
+            )
+        |> Tooltip.toHtml []
 
 
 shortcuts : Help -> Html Msg
@@ -1658,8 +1677,8 @@ shortcuts help =
         |> Dialog.content
             [ dl [ class "grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-2" ]
                 (List.concatMap
-                    (\( ( key, rest ), does ) ->
-                        [ dt [] [ List.foldl Kbd.key (Kbd.new |> Kbd.key key) rest |> Kbd.toHtml [] ]
+                    (\( pressed, does ) ->
+                        [ dt [] [ combo pressed ]
                         , dd [ class "text-muted-foreground" ] [ text does ]
                         ]
                     )
@@ -1805,21 +1824,22 @@ provider openai =
         ( Asking _, SignedIn _ ) ->
             plain "Generating"
                 |> Button.startIcon (Spinner.view [ class "size-3.5!" ])
-                |> Button.toHtml [ class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!", title "Cancel", onClick CancelPressed ]
+                |> Button.toHtml [ class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!", onClick CancelPressed ]
+                |> tip "Cancel" (Just ( "⌥", [ "↵" ] ))
 
         _ ->
             case openai of
                 SignedOut ->
-                    plain "Open AI" |> Button.startIcon logo |> Button.toHtml [ class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!", onClick OpenAiPressed ]
+                    plain "Open AI" |> Button.startIcon logo |> Button.toHtml [ class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!", onClick OpenAiPressed ] |> tip "Sign in to Open AI" Nothing
 
                 Refused error ->
-                    plain "Open AI" |> Button.startIcon logo |> Button.destructive |> Button.toHtml [ class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!", onClick OpenAiPressed, title error ]
+                    plain "Open AI" |> Button.startIcon logo |> Button.destructive |> Button.toHtml [ class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!", onClick OpenAiPressed, attribute "aria-description" error ] |> tip error Nothing
 
                 Requesting ->
                     busy "Open AI"
 
                 Linking code ->
-                    plain code.user |> Button.startIcon logo |> Button.toAnchor [ class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!", href Codex.verification, target "_blank", rel "noreferrer", onClick CodePressed ]
+                    plain code.user |> Button.startIcon logo |> Button.toAnchor [ class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!", href Codex.verification, target "_blank", rel "noreferrer", onClick CodePressed ] |> tip "Copy the code and sign in" Nothing
 
                 Authenticating { code, clipboard } ->
                     case clipboard of
@@ -1876,10 +1896,13 @@ provider openai =
                         |> DropdownMenu.top
                         |> DropdownMenu.alignEnd
                         |> DropdownMenu.toHtml [ class "bg-black!" ]
+                        |> tip "Ask Open AI" (Just ( "⌥", [ "↵" ] ))
+                        |> List.singleton
+                        |> span [ class "contents has-[:popover-open]:[&_[data-slot^=tooltip-]]:hidden!" ]
 
 
-toggle : Phosphor.Icon -> Phosphor.Icon -> String -> Msg -> Bool -> Input handle -> Html Msg
-toggle on off name pressed used input =
+toggle : Phosphor.Icon -> Phosphor.Icon -> String -> String -> Msg -> Bool -> Input handle -> Html Msg
+toggle on off name key pressed used input =
     let
         chosen =
             case input of
@@ -1888,26 +1911,30 @@ toggle on off name pressed used input =
 
                 _ ->
                     Nothing
-    in
-    button
-        [ type_ "button"
-        , class "flex h-6 items-center gap-1 rounded-sm px-1 tabular-nums outline-none hover:bg-muted"
-        , class (tint (need used (stream input)))
-        , title (Maybe.withDefault ("no " ++ name) (Maybe.map Tuple.second chosen))
-        , onClick pressed
-        ]
-        [ (case chosen of
-            Just _ ->
-                on
 
-            Nothing ->
-                off
-          )
-            Phosphor.Regular
-            |> Phosphor.withClass "size-4"
-            |> Phosphor.toHtml []
-        , text (String.fromInt (Maybe.withDefault 0 (Maybe.map Tuple.first chosen)))
-        ]
+        label =
+            Maybe.withDefault ("no " ++ name) (Maybe.map Tuple.second chosen)
+    in
+    tip label (Just ( "Right ⌥", [ key ] )) <|
+        button
+            [ type_ "button"
+            , class "flex h-6 items-center gap-1 rounded-sm px-1 tabular-nums outline-none hover:bg-muted"
+            , class (tint (need used (stream input)))
+            , attribute "aria-label" label
+            , onClick pressed
+            ]
+            [ (case chosen of
+                Just _ ->
+                    on
+
+                Nothing ->
+                    off
+              )
+                Phosphor.Regular
+                |> Phosphor.withClass "size-4"
+                |> Phosphor.toHtml []
+            , text (String.fromInt (Maybe.withDefault 0 (Maybe.map Tuple.first chosen)))
+            ]
 
 
 type Need
@@ -1958,22 +1985,25 @@ tint wanted =
 
 share : Bool -> Stream handle -> Html Msg
 share used flow =
-    button
-        [ type_ "button"
-        , class "flex h-6 items-center rounded-sm px-1 outline-none hover:bg-muted disabled:pointer-events-none disabled:opacity-50"
-        , class (tint (need used flow))
-        , title
-            (case flow of
+    let
+        label =
+            case flow of
                 Open _ ->
                     "stop sharing the tab"
 
                 _ ->
                     "share a tab"
-            )
-        , disabled (not used && open flow == Nothing)
-        , onClick SharePressed
-        ]
-        [ Phosphor.browsers Phosphor.Regular |> Phosphor.withClass "size-4" |> Phosphor.toHtml [] ]
+    in
+    tip label (Just ( "Right ⌥", [ "T" ] )) <|
+        button
+            [ type_ "button"
+            , class "flex h-6 items-center rounded-sm px-1 outline-none hover:bg-muted disabled:pointer-events-none disabled:opacity-50"
+            , class (tint (need used flow))
+            , attribute "aria-label" label
+            , disabled (not used && open flow == Nothing)
+            , onClick SharePressed
+            ]
+            [ Phosphor.browsers Phosphor.Regular |> Phosphor.withClass "size-4" |> Phosphor.toHtml [] ]
 
 
 {-| Cmd + Enter renders, Option + Enter on a comment asks Open AI, Tab and Shift + Tab indent, Cmd + D selects the next occurrence. A key that moves the caret leaves the other cursors. Any other key fails the decoder, so it is left alone.

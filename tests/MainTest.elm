@@ -1,6 +1,7 @@
 module MainTest exposing (suite)
 
 import Codex
+import Expect
 import Html.Attributes
 import InteropDefinitions as Interop
 import Json.Decode as Decode
@@ -53,7 +54,7 @@ suite =
                     |> interop [ ( "tag", Encode.string "CompileShaderErr" ), ( "code", Encode.string "broken" ), ( "error", Encode.string "no" ) ]
                     |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) (Event.input "fixed")
                     |> interop [ ( "tag", Encode.string "CompileShaderOk" ), ( "code", Encode.string "fixed" ), ( "pipeline", Encode.null ) ]
-                    |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.title "ok") ]
+                    |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "ok") ]
         , test "a session nobody is waiting for does not sign in" <|
             \_ ->
                 start
@@ -67,9 +68,9 @@ suite =
                     |> interop [ ( "tag", Encode.string "CompileShaderOk" ), ( "code", Encode.string "@group(0) @binding(1) var cam: texture_external; // @cam.frame" ), ( "pipeline", Encode.null ) ]
                     |> interop [ ( "tag", Encode.string "ListDevicesOk" ), ( "kind", Encode.string "Cam" ), ( "devices", Encode.list Encode.object [ [ ( "id", Encode.string "a" ), ( "label", Encode.string "A" ) ] ] ) ]
                     |> interop [ ( "tag", Encode.string "AcquireCamOk" ), ( "device", Encode.string "a" ), ( "cam", Encode.null ) ]
-                    |> ProgramTest.ensureViewHas [ Selector.attribute (Html.Attributes.title "ok") ]
+                    |> ProgramTest.ensureViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "ok") ]
                     |> interop [ ( "tag", Encode.string "CamLost" ), ( "device", Encode.string "a" ) ]
-                    |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.title "cam: The device was disconnected.") ]
+                    |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "cam: The device was disconnected.") ]
         , test "command D on a selection marks its next occurrence" <|
             \_ ->
                 start
@@ -87,11 +88,30 @@ suite =
                     |> ProgramTest.ensureViewHas [ Selector.id "cursor", Selector.containing [ Selector.text "a" ] ]
                     |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) Event.mouseDown
                     |> ProgramTest.expectViewHasNot [ Selector.id "cursor" ]
+        , test "the status bar items have a tooltip with their label and shortcut" <|
+            \_ ->
+                start
+                    |> Expect.all
+                        (List.map
+                            (\( label, keys ) ->
+                                ProgramTest.expectView
+                                    (Query.findAll [ Selector.attribute (Html.Attributes.attribute "role" "tooltip"), Selector.containing [ Selector.text label ] ]
+                                        >> Query.first
+                                        >> Query.has (List.map (\key -> Selector.containing [ Selector.tag "kbd", Selector.containing [ Selector.text key ] ]) keys)
+                                    )
+                            )
+                            [ ( "no camera", [ "Right ⌥", "C" ] )
+                            , ( "no microphone", [ "Right ⌥", "M" ] )
+                            , ( "share a tab", [ "Right ⌥", "T" ] )
+                            , ( "Render", [ "⌘", "↵" ] )
+                            , ( "Keyboard shortcuts", [ "⌘", "K" ] )
+                            ]
+                        )
         , test "the keyboard button opens the shortcuts until they are closed" <|
             \_ ->
                 start
                     |> ProgramTest.ensureViewHasNot [ Selector.id "shortcuts", Selector.attribute (Html.Attributes.attribute "open" "") ]
-                    |> ProgramTest.simulateDomEvent (Query.find [ Selector.attribute (Html.Attributes.title "Keyboard shortcuts") ]) Event.click
+                    |> ProgramTest.simulateDomEvent (Query.find [ Selector.attribute (Html.Attributes.attribute "aria-label" "Keyboard shortcuts") ]) Event.click
                     |> ProgramTest.ensureViewHas [ Selector.id "shortcuts", Selector.attribute (Html.Attributes.attribute "open" ""), Selector.containing [ Selector.text "Render the shader" ] ]
                     |> ProgramTest.simulateDomEvent (Query.find [ Selector.attribute (Html.Attributes.attribute "data-slot" "dialog-close") ]) Event.click
                     |> ProgramTest.expectViewHasNot [ Selector.id "shortcuts", Selector.attribute (Html.Attributes.attribute "open" "") ]

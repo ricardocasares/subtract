@@ -1,4 +1,4 @@
-module Cursor exposing (Input(..), Range, Spread, edit, next, position, word)
+module Cursor exposing (Input(..), Range, Spread, edit, next, position, same, word)
 
 import Regex
 
@@ -65,6 +65,11 @@ next code primary others =
                 |> List.filter (\{ start, end } -> List.all (\taken -> end <= taken.start || taken.end <= start) (primary :: others))
     in
     List.head (List.filter (\{ start } -> start >= primary.end) free ++ free)
+
+
+same : String -> Range -> List Range
+same code range =
+    List.filter (\{ start, end } -> String.slice start end code == String.slice range.start range.end code) (words code)
 
 
 {-| What a key does at every cursor, as one edit of `code`.

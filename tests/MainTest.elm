@@ -274,8 +274,61 @@ suite =
                     |> ProgramTest.ensureViewHasNot [ Selector.id "cursor" ]
                     |> press (command "d" ++ [ editing "a b a" 0 1 ])
                     |> ProgramTest.ensureViewHas [ Selector.id "cursor", Selector.containing [ Selector.text "a" ] ]
+                    |> ProgramTest.ensureViewHas [ Selector.id "cursor", Selector.class "bg-white", Selector.class "text-black" ]
+                    |> ProgramTest.ensureView (Query.findAll [ Selector.class "bg-[#ff9e64]", Selector.class "text-black", Selector.exactText "a" ] >> Query.count (Expect.equal 1))
+                    |> ProgramTest.ensureViewHas [ Selector.id "editor", Selector.class "selection:bg-transparent" ]
                     |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) Event.mouseDown
                     |> ProgramTest.expectViewHasNot [ Selector.id "cursor" ]
+        , test "command F searches the word under the caret" <|
+            \_ ->
+                decoded "Mac" (command "f" ++ [ editing "a b a" 4 4 ])
+                    |> Expect.equal (Ok (Main.SearchPressed { value = "a b a", start = 4, end = 4 }))
+        , test "J and K step through the matches of a search until escape leaves it" <|
+            \_ ->
+                let
+                    keys key expected test_ =
+                        test_
+                            |> ProgramTest.ensureView
+                                (Event.simulate (keydown (plain key))
+                                    >> Event.toResult
+                                    >> Result.map (\_ -> ())
+                                    >> Result.mapError (\_ -> ())
+                                    >> Expect.equal expected
+                                )
+
+                    counts count =
+                        ProgramTest.ensureViewHas [ Selector.tag "footer", Selector.containing [ Selector.text count ] ]
+                in
+                start
+                    |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) (Event.input "a b a b a")
+                    |> keys "j" (Err ())
+                    |> ProgramTest.ensureViewHasNot [ Selector.class "bg-[#ff9e64]" ]
+                    |> press (command "f" ++ [ editing "a b a b a" 4 4 ])
+                    |> counts "2/3"
+                    |> ProgramTest.ensureView (Query.findAll [ Selector.class "bg-[#ff9e64]", Selector.exactText "a" ] >> Query.count (Expect.equal 2))
+                    |> ProgramTest.ensureView (Query.findAll [ Selector.class "bg-white", Selector.exactText "a" ] >> Query.count (Expect.equal 1))
+                    |> ProgramTest.ensureViewHas [ Selector.id "editor", Selector.class "selection:bg-transparent" ]
+                    |> press (plain "k")
+                    |> counts "3/3"
+                    |> press (plain "k")
+                    |> counts "1/3"
+                    |> press (plain "j")
+                    |> counts "3/3"
+                    |> keys "x" (Ok ())
+                    |> press (plain "x")
+                    |> counts "3/3"
+                    |> press (plain "Escape")
+                    |> ProgramTest.ensureViewHasNot [ Selector.tag "footer", Selector.containing [ Selector.text "3/3" ] ]
+                    |> ProgramTest.ensureViewHasNot [ Selector.class "bg-[#ff9e64]" ]
+                    |> ProgramTest.ensureViewHas [ Selector.id "editor", Selector.class "selection:bg-[#515c7e]/50" ]
+                    |> keys "j" (Err ())
+                    |> ProgramTest.done
+        , test "a search needs a word under the caret" <|
+            \_ ->
+                start
+                    |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) (Event.input "a + a")
+                    |> press (command "f" ++ [ editing "a + a" 2 2 ])
+                    |> ProgramTest.expectViewHasNot [ Selector.tag "footer", Selector.containing [ Selector.text "/2" ] ]
         , test "the status bar shows the line and column of the moving end of the selection" <|
             \_ ->
                 let

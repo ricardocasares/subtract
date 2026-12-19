@@ -62,6 +62,12 @@ suite =
                     Cursor.next "+++" { start = 1, end = 3 } []
                         |> Expect.equal Nothing
             ]
+        , describe "same"
+            [ test "every whole word spelled like the one given" <|
+                \_ ->
+                    Cursor.same "c + cos(c)" { start = 8, end = 9 }
+                        |> Expect.equal [ { start = 0, end = 1 }, { start = 8, end = 9 } ]
+            ]
         , describe "edit"
             [ test "typing replaces every selection" <|
                 \_ ->

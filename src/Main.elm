@@ -77,6 +77,7 @@ one `code`: the `history` has those an undo or a redo brings back with their cod
 type Cursors
     = Single
     | Multiple Marks
+    | Seeking Cursor.Range
 
 
 type alias Marks =
@@ -781,6 +782,8 @@ type Msg
     | CaretMoved
     | SelectionChanged Int
     | OccurrencePressed { value : String, start : Int, end : Int }
+    | SearchPressed { value : String, start : Int, end : Int }
+    | MatchPressed Interop.Order
     | Revealed
     | RenderPressed
     | TabPressed Indent.Edit
@@ -959,6 +962,42 @@ update msg model =
 
                     _ ->
                         ( model, Cmd.none )
+
+        SearchPressed { value, start } ->
+            case Cursor.word start value of
+                Just found ->
+                    ( { model | cursors = Seeking found }, select found )
+
+                Nothing ->
+                    ( model, Cmd.none )
+
+        MatchPressed order ->
+            case model.cursors of
+                Seeking current ->
+                    let
+                        matches =
+                            Cursor.same model.code current
+                    in
+                    case
+                        List.head
+                            (case order of
+                                Interop.Next ->
+                                    List.filter (\{ start } -> start > current.start) matches ++ matches
+
+                                Interop.Previous ->
+                                    List.reverse (matches ++ List.filter (\{ start } -> start < current.start) matches)
+                            )
+                    of
+                        Just found ->
+                            ( { model | cursors = Seeking found }
+                            , Cmd.batch [ select found, reveal ("line-" ++ String.fromInt (Cursor.position found.start model.code).line) ]
+                            )
+
+                        Nothing ->
+                            ( model, Cmd.none )
+
+                _ ->
+                    ( model, Cmd.none )
 
         Revealed ->
             ( model, Cmd.none )
@@ -1546,6 +1585,9 @@ marked code cursors =
             else
                 Nothing
 
+        Seeking _ ->
+            Nothing
+
 
 {-| The other cursors, while the textarea still has the code and the selection they were made for.
 -}
@@ -1805,11 +1847,20 @@ view model =
         , div [ id "scroller", class "relative flex-1 overflow-auto", style "background-color" ("rgb(0 0 0 / " ++ String.fromInt model.hud ++ "%)"), classList [ ( "invisible", model.editor == Covered ) ] ]
             [ div [ class "grid min-h-full grid-cols-1 text-sm break-words" ]
                 [ Html.Lazy.lazy3 gutter (faulty model.gpu) model.good model.code
-                , Html.Lazy.lazy2 carets model.code model.cursors
                 , Html.Lazy.lazy highlight model.code
+                , Html.Lazy.lazy2 carets model.code model.cursors
+                , Html.Lazy.lazy2 finds model.code model.cursors
                 , Html.Lazy.lazy2 squiggles (faulty model.gpu) model.code
                 , textarea
-                    ([ class "col-start-1 row-start-1 resize-none overflow-hidden py-4 pr-4 pl-16 text-transparent caret-[#ff9e64]/70 outline-none [caret-shape:block] selection:bg-[#515c7e]/50"
+                    ([ class "col-start-1 row-start-1 resize-none overflow-hidden py-4 pr-4 pl-16 text-transparent caret-[#ff9e64]/70 outline-none [caret-shape:block]"
+                     , class
+                        (case model.cursors of
+                            Single ->
+                                "selection:bg-[#515c7e]/50"
+
+                            _ ->
+                                "selection:bg-transparent"
+                        )
                      , id "editor"
                      , spellcheck False
                      , value model.code
@@ -1823,6 +1874,9 @@ view model =
                                     [ custom "beforeinput" (Decode.map (\msg -> { message = msg, stopPropagation = False, preventDefault = True }) typed) ]
 
                                 Single ->
+                                    []
+
+                                Seeking _ ->
                                     []
                            )
                     )
@@ -1854,6 +1908,7 @@ view model =
                 , share glyph.alt (usage model.gpu).tab model.tab
                 , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
                 , tip "Line and column" Nothing (Html.Lazy.lazy2 position model.caret model.code)
+                , Html.Lazy.lazy2 tally model.code model.cursors
                 ]
             , div [ class "pointer-events-none absolute left-1/2 hidden -translate-x-1/2 items-center gap-1.5 font-mono font-bold sm:flex" ]
                 [ Phosphor.subtractSquare Phosphor.Bold |> Phosphor.withClass "size-4" |> Phosphor.toHtml []
@@ -1910,6 +1965,21 @@ position caret code =
             Cursor.position caret code
     in
     span [ class "px-1.5 tabular-nums" ] [ text ("L" ++ String.fromInt line ++ ":C" ++ String.fromInt column) ]
+
+
+tally : String -> Cursors -> Html msg
+tally code cursors =
+    case cursors of
+        Seeking current ->
+            let
+                matches =
+                    Cursor.same code current
+            in
+            span [ class "px-1.5 text-[#ff9e64] tabular-nums" ]
+                [ text (String.fromInt (List.length (List.filter (\{ start } -> start <= current.start) matches)) ++ "/" ++ String.fromInt (List.length matches)) ]
+
+        _ ->
+            text ""
 
 
 combo : ( String, List String ) -> Html msg
@@ -1976,9 +2046,10 @@ shortcuts { mod, alt, shift } help =
                     , ( ( shift, [ "⇥" ] ), "Outdent the selected lines" )
                     , ( ( mod, [ "/" ] ), "Comment or uncomment the selected lines" )
                     , ( ( mod, [ "D" ] ), "Select the word, then its next occurrence" )
+                    , ( ( mod, [ "F" ] ), "Search the word at the caret: J previous, K next" )
                     , ( ( mod, [ "E" ] ), "Hide or show the editor" )
                     , ( ( mod, [ "K" ] ), "Show or hide these shortcuts" )
-                    , ( ( "Esc", [] ), "Leave the other cursors, cancel Open AI, or let ⇥ leave the editor" )
+                    , ( ( "Esc", [] ), "Leave search or cursors, cancel Open AI, free ⇥" )
                     , ( ( alt, [ "C" ] ), "Switch to the next camera, with " ++ shift ++ " the previous" )
                     , ( ( alt, [ "M" ] ), "Switch to the next microphone, with " ++ shift ++ " the previous" )
                     , ( ( alt, [ "S" ] ), "Share a tab, or stop sharing it" )
@@ -2094,13 +2165,13 @@ carets code cursors =
                         (\range ( upto, nodes ) ->
                             ( range.end
                             , (if range == primary then
-                                span [ id "cursor" ] [ text (String.slice range.start range.end code) ]
+                                span [ id "cursor", class "bg-white text-black" ] [ text (String.slice range.start range.end code) ]
 
                                else if range.start == range.end then
                                 span [ class "relative" ] [ span [ class "absolute top-0 left-0 h-[1lh] w-[1ch] bg-[#ff9e64]/70" ] [] ]
 
                                else
-                                span [ class "bg-[#515c7e]/50" ] [ text (String.slice range.start range.end code) ]
+                                span [ class "bg-[#ff9e64] text-black" ] [ text (String.slice range.start range.end code) ]
                               )
                                 :: text (String.slice upto range.start code)
                                 :: nodes
@@ -2113,6 +2184,40 @@ carets code cursors =
                 (List.reverse (text (String.dropLeft last code) :: drawn))
 
         Nothing ->
+            text ""
+
+
+finds : String -> Cursors -> Html msg
+finds code cursors =
+    case cursors of
+        Seeking current ->
+            let
+                ( last, drawn ) =
+                    List.foldl
+                        (\{ start, end } ( upto, nodes ) ->
+                            ( end
+                            , span
+                                [ class "text-black"
+                                , class
+                                    (if start == current.start then
+                                        "bg-white"
+
+                                     else
+                                        "bg-[#ff9e64]"
+                                    )
+                                ]
+                                [ text (String.slice start end code) ]
+                                :: text (String.slice upto start code)
+                                :: nodes
+                            )
+                        )
+                        ( 0, [] )
+                        (Cursor.same code current)
+            in
+            pre [ class "pointer-events-none col-start-1 row-start-1 py-4 pr-4 pl-16 whitespace-pre-wrap text-transparent", attribute "aria-hidden" "true" ]
+                (List.reverse (text (String.dropLeft last code) :: drawn))
+
+        _ ->
             text ""
 
 
@@ -2443,6 +2548,9 @@ stroke model =
                     ( Dismissed, ( Command, False, "d" ) ) ->
                         editing |> Decode.andThen (\selected -> claim (OccurrencePressed selected))
 
+                    ( Dismissed, ( Command, False, "f" ) ) ->
+                        editing |> Decode.andThen (\selected -> once (SearchPressed selected))
+
                     ( Dismissed, ( Command, False, "e" ) ) ->
                         once HidePressed
 
@@ -2495,6 +2603,9 @@ stroke model =
                             ( Multiple _, _ ) ->
                                 watch CaretMoved
 
+                            ( Seeking _, _ ) ->
+                                watch CaretMoved
+
                             ( Single, Asking _ ) ->
                                 watch CancelPressed
 
@@ -2506,7 +2617,22 @@ stroke model =
                             watch CaretMoved
 
                         else
-                            Decode.fail "not a shortcut"
+                            case ( model.cursors, layer, key ) of
+                                ( Seeking _, Plain, "j" ) ->
+                                    claim (MatchPressed Interop.Previous)
+
+                                ( Seeking _, Plain, "k" ) ->
+                                    claim (MatchPressed Interop.Next)
+
+                                ( Seeking _, Plain, _ ) ->
+                                    if String.length key == 1 || List.member key [ "enter", "backspace", "delete" ] then
+                                        claim KeyRepeated
+
+                                    else
+                                        Decode.fail "not a shortcut"
+
+                                _ ->
+                                    Decode.fail "not a shortcut"
             )
 
 

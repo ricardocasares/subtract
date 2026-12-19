@@ -92,6 +92,26 @@ suite =
                     |> press (option "Minus")
                     |> shows "121"
                     |> ProgramTest.done
+        , test "option + brackets step the editor backdrop between clear and solid, starting from the stored one" <|
+            \_ ->
+                let
+                    shows percent =
+                        ProgramTest.ensureView (Query.find [ Selector.id "scroller" ] >> Query.has [ Selector.style "background-color" ("rgb(0 0 0 / " ++ percent ++ "%)") ])
+                in
+                start
+                    |> shows "90"
+                    |> press (option "BracketLeft")
+                    |> shows "80"
+                    |> press (option "BracketRight")
+                    |> press (option "BracketRight")
+                    |> press (option "BracketRight")
+                    |> shows "100"
+                    |> stored "editor.hud" "10"
+                    |> shows "10"
+                    |> press (option "BracketLeft")
+                    |> press (option "BracketLeft")
+                    |> shows "0"
+                    |> ProgramTest.done
         , test "the beat restarts on a tap and advances at the tempo, without jumping when it is stepped" <|
             \_ ->
                 let

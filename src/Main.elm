@@ -54,6 +54,7 @@ type alias Model =
     , cursors : Cursors
     , history : List Marks
     , editor : Editor
+    , hud : Int
     , help : Help
     , viewport : Maybe { width : Int, height : Int }
     , time : Float
@@ -194,6 +195,7 @@ init flags =
       , cursors = Single
       , history = []
       , editor = Shown
+      , hud = 90
       , help = Dismissed
       , viewport = Nothing
       , time = 0
@@ -212,14 +214,15 @@ init flags =
         [ InteropPorts.fromElm (Interop.ReadLocalStorage { key = keys.draft })
         , InteropPorts.fromElm (Interop.ReadLocalStorage { key = keys.settings })
         , InteropPorts.fromElm (Interop.ReadLocalStorage { key = keys.session })
+        , InteropPorts.fromElm (Interop.ReadLocalStorage { key = keys.hud })
         , Task.perform (\{ viewport } -> Resized (round viewport.width) (round viewport.height)) Browser.Dom.getViewport
         ]
     )
 
 
-keys : { settings : String, session : String, draft : String, good : String }
+keys : { settings : String, session : String, draft : String, good : String, hud : String }
 keys =
-    { settings = "openai.settings", session = "openai.session", draft = "editor.draft", good = "editor.good" }
+    { settings = "openai.settings", session = "openai.session", draft = "editor.draft", good = "editor.good", hud = "editor.hud" }
 
 
 save : String -> String -> Cmd Msg
@@ -793,6 +796,7 @@ type Msg
     | SharePressed
     | Tapped Float
     | Nudged Int
+    | Faded Int
     | TrapReleased
     | EditorBlurred
     | KeyRepeated
@@ -1155,6 +1159,15 @@ update msg model =
         Nudged step ->
             ( { model | tap = nudged step model.tap }, Cmd.none )
 
+        Faded step ->
+            let
+                hud =
+                    clamp 0 100 (model.hud + step)
+            in
+            ( { model | hud = hud }
+            , InteropPorts.fromElm (Interop.WriteLocalStorage { key = keys.hud, value = Just (String.fromInt hud) })
+            )
+
         TrapReleased ->
             ( { model | trap = Released }, Cmd.none )
 
@@ -1473,6 +1486,9 @@ update msg model =
             else if stored.key == keys.good then
                 ( { model | good = Maybe.withDefault model.good stored.value }, acquire )
 
+            else if stored.key == keys.hud then
+                ( { model | hud = stored.value |> Maybe.andThen String.toInt |> Maybe.map (clamp 0 100) |> Maybe.withDefault model.hud }, Cmd.none )
+
             else
                 ( model, Cmd.none )
 
@@ -1786,7 +1802,7 @@ view model =
                    )
             )
             []
-        , div [ id "scroller", class "relative flex-1 overflow-auto bg-black/90", classList [ ( "invisible", model.editor == Covered ) ] ]
+        , div [ id "scroller", class "relative flex-1 overflow-auto", style "background-color" ("rgb(0 0 0 / " ++ String.fromInt model.hud ++ "%)"), classList [ ( "invisible", model.editor == Covered ) ] ]
             [ div [ class "grid min-h-full grid-cols-1 text-sm break-words" ]
                 [ Html.Lazy.lazy3 gutter (faulty model.gpu) model.good model.code
                 , Html.Lazy.lazy2 carets model.code model.cursors
@@ -1968,6 +1984,7 @@ shortcuts { mod, alt, shift } help =
                     , ( ( alt, [ "S" ] ), "Share a tab, or stop sharing it" )
                     , ( ( alt, [ "T" ] ), "Tap the beat to set // @bpm" )
                     , ( ( alt, [ "- =" ] ), "Step the tempo down or up" )
+                    , ( ( alt, [ "[ ]" ] ), "Fade the editor's backdrop out or in" )
                     , ( ( alt, [ "R" ] ), "Go back to the last rendered code" )
                     ]
                 )
@@ -2455,6 +2472,12 @@ stroke model =
 
                     ( Dismissed, ( Option, False, "Minus" ) ) ->
                         claim (Nudged -1)
+
+                    ( Dismissed, ( Option, False, "BracketRight" ) ) ->
+                        claim (Faded 10)
+
+                    ( Dismissed, ( Option, False, "BracketLeft" ) ) ->
+                        claim (Faded -10)
 
                     ( Dismissed, ( Option, False, "KeyR" ) ) ->
                         once RevertPressed

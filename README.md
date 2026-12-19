@@ -17,7 +17,8 @@ Comments in the shader feed its uniforms and textures:
 | `// @resolution` | Canvas size |
 | `// @mic.volume`, `// @mic.bands` | Microphone audio |
 | `// @tab.volume`, `// @tab.bands` | Audio of a shared tab |
-| `// @tap.bpm` | Tempo tapped with `⌥T` or the status bar button |
+| `// @bpm` | Tempo, 128 until tapped with `⌥T` or the status bar button |
+| `// @beat` | Position in the current beat, 0 to 1, starting again on each tap |
 | `// @cam.frame` | Camera texture |
 | `// @tab.frame` | Shared tab texture |
 | `// @sampler` | Texture sampler |
@@ -36,7 +37,7 @@ Comments in the shader feed its uniforms and textures:
 | `Esc` | Leave the other cursors, cancel OpenAI, or let `⇥` leave the editor |
 | `⌥C` / `⌥M` | Switch to the next camera or microphone, with `⇧` the previous |
 | `⌥S` | Share a tab, or stop sharing it |
-| `⌥T` | Tap the beat to set `// @tap.bpm` |
+| `⌥T` | Tap the beat to set `// @bpm` |
 | `⌥-` / `⌥=` | Step the tapped tempo by 1 BPM |
 | `⌥R` | Go back to the last rendered code |
 

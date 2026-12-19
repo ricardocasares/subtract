@@ -59,17 +59,17 @@ suite =
                             (Event.custom "mousedown" (Encode.object [ ( "timeStamp", Encode.float at ) ]))
                 in
                 start
-                    |> pressed "Tap tempo" 0
-                    |> pressed "Tap tempo" 500
+                    |> pressed "Tap tempo: 128 BPM" 0
+                    |> pressed "Tap tempo: 128 BPM" 500
                     |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Tap tempo: 120 BPM") ]
-        , test "the counter shows zeros, then the tempo padded to three digits" <|
+        , test "the counter starts at 128, then shows the tapped tempo padded to three digits" <|
             \_ ->
                 let
                     showing digits =
                         ProgramTest.ensureViewHas [ Selector.tag "button", Selector.containing [ Selector.text digits ] ]
                 in
                 start
-                    |> showing "000"
+                    |> showing "128"
                     |> ProgramTest.update (Main.Tapped 0)
                     |> ProgramTest.update (Main.Tapped 1000)
                     |> showing "060"
@@ -92,12 +92,27 @@ suite =
                     |> press (option "Minus")
                     |> shows "121"
                     |> ProgramTest.done
+        , test "the beat restarts on a tap and advances at the tempo, without jumping when it is stepped" <|
+            \_ ->
+                let
+                    beats expected msgs =
+                        List.foldl ProgramTest.update start msgs
+                            |> ProgramTest.expectModel (\model -> Expect.within (Expect.Absolute 0.0001) expected model.tap.beat)
+                in
+                Expect.all
+                    [ \_ -> beats 0.5333 [ Main.Ticked 250 ]
+                    , \_ -> beats 0.5 [ Main.Tapped 0, Main.Tapped 500, Main.Ticked 250 ]
+                    , \_ -> beats 0.25 [ Main.Tapped 0, Main.Tapped 500, Main.Ticked 625 ]
+                    , \_ -> beats 0.5 [ Main.Tapped 0, Main.Tapped 500, Main.Ticked 250, Main.Nudged 1 ]
+                    , \_ -> beats 0 [ Main.Tapped 0, Main.Tapped 500, Main.Ticked 250, Main.Tapped 750 ]
+                    ]
+                    ()
         , test "escape does not tap" <|
             \_ ->
                 start
                     |> press (plain "Escape" ++ [ ( "timeStamp", Encode.float 0 ), editing "" 0 0 ])
                     |> press (plain "Escape" ++ [ ( "timeStamp", Encode.float 500 ), editing "" 0 0 ])
-                    |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Tap tempo") ]
+                    |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Tap tempo: 128 BPM") ]
         , test "command is the modifier on a Mac, control anywhere else" <|
             \_ ->
                 [ ( "Mac", "metaKey" ), ( "Mac", "ctrlKey" ), ( "Other", "ctrlKey" ), ( "Other", "metaKey" ) ]
@@ -187,10 +202,10 @@ suite =
                     |> press (command "k")
                     |> ProgramTest.simulateDomEvent (Query.find [ Selector.tag "button", Selector.containing [ Selector.text "Reset to the demo code" ] ]) Event.click
                     |> ProgramTest.expectViewHasNot [ Selector.id "shortcuts", Selector.attribute (Html.Attributes.attribute "open" "") ]
-        , test "a dot blinks once a beat, only when there is a tempo" <|
+        , test "a dot blinks once a beat" <|
             \_ ->
                 start
-                    |> ProgramTest.ensureViewHasNot [ Selector.class "animate-beat" ]
+                    |> ProgramTest.ensureViewHas [ Selector.class "animate-beat", Selector.style "animation-duration" "0.46875s" ]
                     |> ProgramTest.update (Main.Tapped 0)
                     |> ProgramTest.update (Main.Tapped 500)
                     |> ProgramTest.expectViewHas [ Selector.class "animate-beat", Selector.style "animation-duration" "0.5s" ]

@@ -86,7 +86,7 @@ type alias Marks =
 
 
 type alias Tap =
-    { times : List Float, bpm : Float }
+    { times : List Float, bpm : Float, beat : Float }
 
 
 type Trap
@@ -201,7 +201,7 @@ init flags =
       , cam = Off
       , mic = Off
       , tab = Closed
-      , tap = { times = [], bpm = 0 }
+      , tap = { times = [], bpm = 128, beat = 0 }
       , trap = Trapped
       , platform = saved.platform
       , gpu = Acquiring
@@ -240,7 +240,8 @@ save key code =
 shader : String
 shader =
     """// A glass prism over a halftone of your camera. It follows the mouse, and the
-// microphone drives its size, its glow and the discs behind it.
+// microphone drives its size, its glow and the discs behind it. The glow also
+// flashes on the beat you tap, and the colors change every four beats.
 
 // The comment after each field or binding says what feeds it.
 struct Uniforms {
@@ -249,6 +250,8 @@ struct Uniforms {
     mouse: vec2f,      // @mouse
     volume: f32,       // @mic.volume
     bands: vec3f,      // @mic.bands
+    beat: f32,         // @beat
+    bpm: f32,          // @bpm
 }
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -268,8 +271,8 @@ struct VertexOutput {
 @vertex
 fn vertex(@builtin(vertex_index) i: u32) -> VertexOutput {
     let corner = vec2f(f32((i << 1) & 2), f32(i & 2));
-    // A new random pastel every two seconds.
-    let interval = floor(u.time / 2.0);
+    // A new random pastel every four beats.
+    let interval = floor(u.time * u.bpm / 240.0);
     let hue = fract(sin(interval * 127.1 + 311.7) * 43758.5453);
     let pastel = 0.8 + 0.2 * cos(hue * 6.283185 + vec3f(0, 2.0944, 4.1888));
     // The mouse turns the prism: a full turn across, half a turn down.
@@ -380,7 +383,8 @@ fn fragment(input: VertexOutput) -> @location(0) vec4f {
     // Rays that miss the prism get a halo that fades with the distance to it.
     let slope = length(normal.xy * rear.z - rear.xy * normal.z);
     let gap = (front - back) * max(abs(normal.z * rear.z), 0.00001) / max(slope, 0.0001);
-    let glow = pastel.zxy * (0.65 + 0.55 * u.volume);
+    // The glow flashes on every beat and fades until the next.
+    let glow = pastel.zxy * (0.65 + 0.55 * u.volume + 0.6 * exp(-4 * u.beat));
     if (front >= back) {
         let halo = 0.32 * exp(-22 * gap) + 0.7 * exp(-125 * gap);
         return vec4f(scene(position.xy, pastel) + glow * halo, 1);
@@ -592,20 +596,13 @@ tapped at { times, bpm } =
 
             Nothing ->
                 bpm
+    , beat = 0
     }
 
 
 nudged : Int -> Tap -> Tap
 nudged step tap =
-    let
-        from =
-            if tap.bpm == 0 then
-                120
-
-            else
-                round tap.bpm
-    in
-    { times = [], bpm = toFloat (clamp 30 300 (from + step)) }
+    { times = [], bpm = toFloat (clamp 30 300 (round tap.bpm + step)), beat = tap.beat }
 
 
 stream : Input handle -> Stream handle
@@ -1044,8 +1041,17 @@ update msg model =
             let
                 time =
                     model.time + delta / 1000
+
+                turned =
+                    model.tap.beat + delta * model.tap.bpm / 60000
+
+                tap =
+                    model.tap
+
+                beat =
+                    turned - toFloat (floor turned)
             in
-            ( { model | time = time }
+            ( { model | time = time, tap = { tap | beat = beat } }
             , case ( model.gpu, model.viewport ) of
                 ( Acquired { handle, rendered }, Just viewport ) ->
                     case Maybe.andThen (\shown -> Maybe.map (Tuple.pair shown) (bind model shown.bindings)) rendered of
@@ -1084,8 +1090,11 @@ update msg model =
                                                         Uniform.TabBands ->
                                                             Nothing
 
-                                                        Uniform.TapBpm ->
+                                                        Uniform.Bpm ->
                                                             Just [ model.tap.bpm ]
+
+                                                        Uniform.Beat ->
+                                                            Just [ beat ]
                                                     )
                                             )
                                             uniforms
@@ -1882,11 +1891,7 @@ tapper : String -> Tap -> Html Msg
 tapper alt { times, bpm } =
     let
         label =
-            if bpm == 0 then
-                "Tap tempo"
-
-            else
-                "Tap tempo: " ++ String.fromInt (round bpm) ++ " BPM"
+            "Tap tempo: " ++ String.fromInt (round bpm) ++ " BPM"
     in
     tip label (Just ( alt, [ "T" ] )) <|
         button
@@ -1900,16 +1905,7 @@ tapper alt { times, bpm } =
             , Html.Keyed.node "span"
                 [ class "flex" ]
                 [ ( String.fromFloat bpm ++ " " ++ String.fromFloat (Maybe.withDefault 0 (List.head times))
-                  , span
-                        (class "size-2 rounded-full"
-                            :: (if bpm == 0 then
-                                    [ class "bg-muted-foreground" ]
-
-                                else
-                                    [ class "animate-beat bg-white", style "animation-duration" (String.fromFloat (60 / bpm) ++ "s") ]
-                               )
-                        )
-                        []
+                  , span [ class "size-2 animate-beat rounded-full bg-white", style "animation-duration" (String.fromFloat (60 / bpm) ++ "s") ] []
                   )
                 ]
             ]
@@ -1942,7 +1938,7 @@ shortcuts { mod, alt, shift } help =
                     , ( ( alt, [ "C" ] ), "Switch to the next camera, with " ++ shift ++ " the previous" )
                     , ( ( alt, [ "M" ] ), "Switch to the next microphone, with " ++ shift ++ " the previous" )
                     , ( ( alt, [ "S" ] ), "Share a tab, or stop sharing it" )
-                    , ( ( alt, [ "T" ] ), "Tap the beat to set // @tap.bpm" )
+                    , ( ( alt, [ "T" ] ), "Tap the beat to set // @bpm" )
                     , ( ( alt, [ "- =" ] ), "Step the tempo down or up" )
                     , ( ( alt, [ "R" ] ), "Go back to the last rendered code" )
                     ]

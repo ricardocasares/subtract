@@ -166,7 +166,8 @@ How the playground runs the shader:
   - @mic.bands: the microphone's low, middle and high frequencies, 0 to 1 each, a vec3f.
   - @tab.volume: how loud the browser tab the user shares is, 0 to 1, one f32.
   - @tab.bands: the shared tab's low, middle and high frequencies, 0 to 1 each, a vec3f.
-  - @tap.bpm: the tempo the user taps with Escape or a button, in beats per minute, 0 until tapped twice, one f32.
+  - @bpm: the tempo the user taps with Option + T or a button, in beats per minute, 128 until tapped twice, one f32.
+  - @beat: where the current beat of that tempo is, from 0 at the beat up to 1 just before the next, starting again on each tap, one f32.
 - Another binding is filled when a line comment after its declaration, on its line, has one of these words. All are for the fragment stage only.
   - @cam.frame: a texture_external with the camera's picture, sampled with textureSampleBaseClampToEdge.
   - @tab.frame: a texture_external with the shared tab's picture, sampled the same way.

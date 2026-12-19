@@ -165,9 +165,9 @@ suite =
                 start
                     |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) (Event.input "ab\ncd")
                     |> selected "forward"
-                    |> ProgramTest.ensureViewHas [ Selector.tag "footer", Selector.containing [ Selector.text "2:3" ] ]
+                    |> ProgramTest.ensureViewHas [ Selector.tag "footer", Selector.containing [ Selector.text "L2:C3" ] ]
                     |> selected "backward"
-                    |> ProgramTest.expectViewHas [ Selector.tag "footer", Selector.containing [ Selector.text "1:2" ] ]
+                    |> ProgramTest.expectViewHas [ Selector.tag "footer", Selector.containing [ Selector.text "L1:C2" ] ]
         , test "the gutter numbers the lines and marks the ones with an error" <|
             \_ ->
                 start

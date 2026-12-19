@@ -1801,22 +1801,22 @@ view model =
                 , toggle Phosphor.microphone Phosphor.microphoneSlash "microphone" "M" MicPressed (usage model.gpu).mic model.mic
                 , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
                 , share (usage model.gpu).tab model.tab
+                , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
+                , tip "Line and column" Nothing (Html.Lazy.lazy2 position model.caret model.code)
                 ]
             , div [ class "pointer-events-none absolute left-1/2 hidden -translate-x-1/2 items-center gap-1.5 font-mono font-bold sm:flex" ]
                 [ Phosphor.subtractSquare Phosphor.Bold |> Phosphor.withClass "size-4" |> Phosphor.toHtml []
                 , text "subtract"
                 ]
             , div [ class "flex shrink-0 items-center gap-0.5" ]
-                [ tapper model.tap
-                , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
-                , tip "Line and column" Nothing (Html.Lazy.lazy2 position model.caret model.code)
-                , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
-                , tip "Render" (Just ( "⌘", [ "↵" ] )) <|
+                [ tip "Render" (Just ( "⌘", [ "↵" ] )) <|
                     button
                         (Button.toAttributes (Button.new |> Button.ghost |> Button.extraSmall)
                             ++ [ class "rounded-sm! px-1.5! text-sm! font-normal!", type_ "button", attribute "aria-label" "Render", disabled (not (applicable model)), onClick RenderPressed ]
                         )
                         [ text "⌘↵" ]
+                , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
+                , tapper model.tap
                 , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
                 , provider model.openai
                 , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
@@ -1840,7 +1840,7 @@ position caret code =
         { line, column } =
             Cursor.position caret code
     in
-    span [ class "px-1.5 tabular-nums" ] [ text (String.fromInt line ++ ":" ++ String.fromInt column) ]
+    span [ class "px-1.5 tabular-nums" ] [ text ("L" ++ String.fromInt line ++ ":C" ++ String.fromInt column) ]
 
 
 combo : ( String, List String ) -> Html msg

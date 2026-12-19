@@ -208,19 +208,38 @@ shader =
     """struct Uniforms {
     resolution: vec2f, // @resolution
     time: f32,         // @time
-    mouse: vec2u,      // @mouse
+    mouse: vec2f,      // @mouse
     volume: f32,       // @mic.volume
     bands: vec3f,      // @mic.bands
 }
+
+// que el prima rote siguiend mi mouse
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var cam: texture_external; // @cam.frame
 @group(0) @binding(2) var bilinear: sampler;     // @sampler
 
+struct VertexOutput {
+    @builtin(position) position: vec4f,
+    @location(0) @interpolate(flat) pastel: vec3f,
+    @location(1) @interpolate(flat) rotation: vec4f,
+    @location(2) @interpolate(flat) depthScale: f32,
+}
+
 @vertex
-fn vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+fn vertex(@builtin(vertex_index) i: u32) -> VertexOutput {
     let corner = vec2f(f32((i << 1) & 2), f32(i & 2));
-    return vec4f(corner * 2 - 1, 0, 1);
+    let interval = floor(u.time / 2.0);
+    let hue = fract(sin(interval * 127.1 + 311.7) * 43758.5453);
+    let pastel = 0.8 + 0.2 * cos(hue * 6.283185 + vec3f(0, 2.0944, 4.1888));
+    // El mouse controla el giro horizontal y vertical del prisma.
+    let pointer = u.mouse / u.resolution - 0.5;
+    let angle = vec2f(0.42, -0.28) + pointer * vec2f(6.283185, 3.141593);
+    let rotation = vec4f(sin(angle), cos(angle));
+    // Los bajos acercan el prisma y al disminuir lo alejan.
+    let bass = smoothstep(0.02, 0.85, u.bands.x);
+    let depthScale = mix(1.18, 0.68, bass);
+    return VertexOutput(vec4f(corner * 2 - 1, 0, 1), pastel, rotation, depthScale);
 }
 
 fn orbit(angle: f32, radius: f32) -> vec2f {
@@ -231,23 +250,27 @@ fn circle(point: vec2f, center: vec2f, level: f32) -> f32 {
     return step(length(point - center), 0.15 + 0.3 * level);
 }
 
-fn brightness(pixel: vec2f) -> f32 {
+fn cameraColor(pixel: vec2f) -> vec3f {
     let size = vec2f(textureDimensions(cam));
     let scale = max(u.resolution.x / size.x, u.resolution.y / size.y);
     let uv = (pixel - 0.5 * u.resolution) / (size * scale) + 0.5;
-    let color = 1 - textureSampleBaseClampToEdge(cam, bilinear, vec2f(1 - uv.x, uv.y)).rgb;
+    return textureSampleBaseClampToEdge(cam, bilinear, vec2f(1 - uv.x, uv.y)).rgb;
+}
+
+fn brightness(pixel: vec2f) -> f32 {
+    let color = 1 - cameraColor(pixel);
     return dot(color, vec3f(0.299, 0.587, 0.114));
 }
 
-fn scene(pixel: vec2f) -> vec3f {
+fn scene(pixel: vec2f, pastel: vec3f) -> vec3f {
     let person = smoothstep(0.35, 0.45, brightness(pixel));
-    let point = (pixel - vec2f(u.mouse)) / u.resolution.y;
+    let point = (pixel - u.mouse) / u.resolution.y;
     let spread = 0.405 + 2.25 * u.volume;
     let c = circle(point, orbit(u.time, spread), u.bands.x);
     let m = circle(point, orbit(u.time + 2.0944, spread), u.bands.y);
     let y = circle(point, orbit(u.time + 4.1888, spread), u.bands.z);
 
-    let ink = mix(vec3f(1), vec3f(0, 1, 1), c) * mix(vec3f(1), vec3f(1, 0, 1), m) * mix(vec3f(1), vec3f(1, 1, 0), y);
+    let ink = mix(vec3f(1), pastel, c) * mix(vec3f(1), pastel.yzx, m) * mix(vec3f(1), pastel.zxy, y);
     let paper = max(person, max(c, max(m, y)));
     let cell = floor(pixel / 12) * 12 + 6;
     let dots = person * step(length(pixel - cell), 6 * sqrt(abs(paper - brightness(cell))));
@@ -255,18 +278,19 @@ fn scene(pixel: vec2f) -> vec3f {
 }
 
 @fragment
-fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
-    let mouse = vec2f(u.mouse);
-    let point = (position.xy - mouse) / u.resolution.y;
-    let radius = 0.56 + 0.04 * u.volume;
+fn fragment(input: VertexOutput) -> @location(0) vec4f {
+    let position = input.position;
+    let pastel = input.pastel;
+    // El prisma sigue al mouse sin los saltos del seguimiento por cámara.
+    let point = (position.xy - u.mouse) * input.depthScale / u.resolution.y;
+    let radius = 0.56;
     if (dot(point, point) > 0.81) {
-        return vec4f(scene(position.xy), 1);
+        return vec4f(scene(position.xy, pastel), 1);
     }
 
     // Rotate the triangular cross section and its extrusion in 3D.
-    let angle = (mouse / u.resolution - 0.5) * 6.283185 + vec2f(0.42, -0.28);
-    let s = sin(angle);
-    let c = cos(angle);
+    let s = input.rotation.xy;
+    let c = input.rotation.zw;
     let x = vec3f(c.x, 0, -s.x);
     let y = vec3f(s.x * s.y, c.y, c.x * s.y);
     let z = vec3f(s.x * c.y, -s.y, c.x * c.y);
@@ -300,10 +324,10 @@ fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
 
     let slope = length(normal.xy * rear.z - rear.xy * normal.z);
     let gap = (front - back) * max(abs(normal.z * rear.z), 0.00001) / max(slope, 0.0001);
-    let glow = vec3f(0.35, 0.78, 1.0) * (0.65 + 0.55 * u.volume);
+    let glow = pastel.zxy * (0.65 + 0.55 * u.volume);
     if (front >= back) {
         let halo = 0.32 * exp(-22 * gap) + 0.7 * exp(-125 * gap);
-        return vec4f(scene(position.xy) + glow * halo, 1);
+        return vec4f(scene(position.xy, pastel) + glow * halo, 1);
     }
 
     // Snell's law at the entry face, then trace to the actual exit face.
@@ -332,10 +356,10 @@ fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let transmitted = refract(inside, -exitNormal, 1.52);
     let internal = dot(transmitted, transmitted) < 0.01;
     let outgoing = select(transmitted, reflect(inside, exitNormal), internal);
-    let offset = inside.xy * travel + outgoing.xy * 0.16;
+    let offset = (inside.xy * travel + outgoing.xy * 0.16) / input.depthScale;
     let pixel = position.xy + offset * u.resolution.y;
     let dispersion = offset * (0.018 * u.resolution.y);
-    let glass = vec3f(scene(pixel - dispersion).r, scene(pixel).g, scene(pixel + dispersion).b);
+    let glass = vec3f(scene(pixel - dispersion, pastel).r, scene(pixel, pastel).g, scene(pixel + dispersion, pastel).b);
 
     // Fresnel reflections, luminous bevels and a soft studio highlight.
     let reflected = reflect(incident, normal);
@@ -343,8 +367,8 @@ fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let light = normalize(vec3f(-0.55, -0.7, -0.8));
     let shine = pow(max(dot(reflected, light), 0.0), 24.0);
     let rim = exp(-180 * edge) + 0.36 * exp(-32 * edge);
-    let tint = exp(-travel * vec3f(0.24, 0.09, 0.035));
-    let reflection = vec3f(0.62, 0.86, 1.0) * (0.5 - 0.35 * reflected.y);
+    let tint = exp(-travel * (1.0 - pastel.zxy) * 0.6);
+    let reflection = pastel.zxy * (0.5 - 0.35 * reflected.y);
     var color = mix(glass * tint, reflection, fresnel);
     color += glow * (rim + 0.07 + select(0.0, 0.16, internal));
     color += vec3f(1.0, 0.96, 0.88) * shine * 0.85;

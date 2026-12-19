@@ -106,7 +106,7 @@ type ToElm
 
 
 type alias Flags =
-    { draft : Maybe String, good : Maybe String, platform : Platform }
+    { platform : Platform }
 
 
 type Platform
@@ -436,9 +436,7 @@ fault =
 
 flags : Decoder Flags
 flags =
-    TsDecode.map3 Flags
-        (TsDecode.field "draft" (TsDecode.nullable TsDecode.string))
-        (TsDecode.field "good" (TsDecode.nullable TsDecode.string))
+    TsDecode.map Flags
         (TsDecode.field "platform"
             (TsDecode.oneOf
                 [ TsDecode.literal Mac (Json.Encode.string "Mac")

@@ -18,17 +18,17 @@ import TsJson.Decode as TsDecode
 
 start : ProgramTest Main.Model Main.Msg (Cmd Main.Msg)
 start =
-    startWith { draft = Encode.null, good = Encode.null }
-
-
-startWith : { draft : Encode.Value, good : Encode.Value } -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg)
-startWith saved =
     ProgramTest.createElement
         { init = Main.init
         , update = Main.update
         , view = Main.view
         }
-        |> ProgramTest.start (flags "Mac" saved)
+        |> ProgramTest.start (flags "Mac")
+
+
+stored : String -> String -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg) -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg)
+stored key value =
+    interop [ ( "tag", Encode.string "ReadLocalStorageOk" ), ( "key", Encode.string key ), ( "value", Encode.string value ) ]
 
 
 suite : Test
@@ -360,9 +360,10 @@ suite =
                     |> ProgramTest.ensureViewHas [ Selector.id "scroller", Selector.class "invisible" ]
                     |> answered
                     |> ProgramTest.expectView (Query.find [ Selector.id "scroller" ] >> Query.hasNot [ Selector.class "invisible" ])
-        , test "a saved draft is there from the first frame" <|
+        , test "a saved draft is restored" <|
             \_ ->
-                startWith { draft = Encode.string "draft", good = Encode.null }
+                start
+                    |> stored "editor.draft" "draft"
                     |> ProgramTest.expectViewHas [ Selector.id "editor", Selector.attribute (Html.Attributes.value "draft") ]
         , test "a restored draft that does not compile shows its error while the last good code runs" <|
             \_ ->
@@ -423,7 +424,7 @@ suite =
                                         >> Query.has (List.map (\key -> Selector.containing [ Selector.tag "kbd", Selector.containing [ Selector.text key ] ]) keys)
                                     )
                             )
-                            >> (\expectations -> Expect.all expectations (ProgramTest.createElement { init = Main.init, update = Main.update, view = Main.view } |> ProgramTest.start (flags platform { draft = Encode.null, good = Encode.null })))
+                            >> (\expectations -> Expect.all expectations (ProgramTest.createElement { init = Main.init, update = Main.update, view = Main.view } |> ProgramTest.start (flags platform)))
                 in
                 Expect.all
                     [ \_ ->
@@ -459,9 +460,9 @@ interop fields =
     ProgramTest.update (Main.GotInterop (Decode.decodeValue (TsDecode.decoder Interop.interop.toElm) (Encode.object fields)))
 
 
-flags : String -> { draft : Encode.Value, good : Encode.Value } -> Encode.Value
-flags platform saved =
-    Encode.object [ ( "draft", saved.draft ), ( "good", saved.good ), ( "platform", Encode.string platform ) ]
+flags : String -> Encode.Value
+flags platform =
+    Encode.object [ ( "platform", Encode.string platform ) ]
 
 
 keydown : List ( String, Encode.Value ) -> ( String, Encode.Value )
@@ -509,7 +510,7 @@ press fields =
 
 decoded : String -> List ( String, Encode.Value ) -> Result () Main.Msg
 decoded platform fields =
-    Main.view (Tuple.first (Main.init (flags platform { draft = Encode.null, good = Encode.null })))
+    Main.view (Tuple.first (Main.init (flags platform)))
         |> Query.fromHtml
         |> Event.simulate (keydown fields)
         |> Event.toResult
@@ -549,7 +550,9 @@ good =
 
 restored : ProgramTest Main.Model Main.Msg (Cmd Main.Msg)
 restored =
-    startWith { draft = Encode.string "draft", good = Encode.string good }
+    start
+        |> stored "editor.draft" "draft"
+        |> stored "editor.good" good
         |> interop [ ( "tag", Encode.string "AcquireGpuOk" ), ( "gpu", Encode.null ) ]
         |> interop [ ( "tag", Encode.string "CompileShaderOk" ), ( "code", Encode.string good ), ( "pipeline", Encode.null ) ]
 

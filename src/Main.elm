@@ -186,10 +186,10 @@ init : Decode.Value -> ( Model, Cmd Msg )
 init flags =
     let
         saved =
-            Result.withDefault { draft = Nothing, good = Nothing, platform = Interop.Other } (InteropPorts.decodeFlags flags)
+            Result.withDefault { platform = Interop.Other } (InteropPorts.decodeFlags flags)
     in
-    ( { code = Maybe.withDefault shader saved.draft
-      , good = Maybe.withDefault shader saved.good
+    ( { code = shader
+      , good = shader
       , caret = 0
       , cursors = Single
       , history = []
@@ -209,7 +209,7 @@ init flags =
       , preference = { model = Nothing, effort = Nothing, speed = Codex.Standard }
       }
     , Cmd.batch
-        [ acquire
+        [ InteropPorts.fromElm (Interop.ReadLocalStorage { key = keys.draft })
         , InteropPorts.fromElm (Interop.ReadLocalStorage { key = keys.settings })
         , InteropPorts.fromElm (Interop.ReadLocalStorage { key = keys.session })
         , Task.perform (\{ viewport } -> Resized (round viewport.width) (round viewport.height)) Browser.Dom.getViewport
@@ -1452,11 +1452,26 @@ update msg model =
                     Nothing ->
                         ( model, Cmd.none )
 
+            else if stored.key == keys.draft then
+                ( { model | code = Maybe.withDefault model.code stored.value }
+                , InteropPorts.fromElm (Interop.ReadLocalStorage { key = keys.good })
+                )
+
+            else if stored.key == keys.good then
+                ( { model | good = Maybe.withDefault model.good stored.value }, acquire )
+
             else
                 ( model, Cmd.none )
 
-        GotInterop (Ok (Interop.ReadLocalStorageErr _)) ->
-            ( model, Cmd.none )
+        GotInterop (Ok (Interop.ReadLocalStorageErr { key })) ->
+            if key == keys.draft then
+                ( model, InteropPorts.fromElm (Interop.ReadLocalStorage { key = keys.good }) )
+
+            else if key == keys.good then
+                ( model, acquire )
+
+            else
+                ( model, Cmd.none )
 
         GotInterop (Ok (Interop.WriteLocalStorageOk _)) ->
             ( model, Cmd.none )

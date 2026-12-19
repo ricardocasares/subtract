@@ -6,12 +6,7 @@ Matches any valid JSON value.
 Source: https://github.com/sindresorhus/type-fest/blob/master/source/basic.d.ts
 */
 export type JsonValue =
-  | string
-  | number
-  | boolean
-  | null
-  | JsonObject
-  | JsonArray;
+  string | number | boolean | null | JsonObject | JsonArray;
 
 export interface ElmApp {
   ports: {
@@ -21,11 +16,96 @@ export interface ElmApp {
   };
 }
 
-export type FromElm = { data : { end : number; from : number; id : string; start : number; text : string; to : number }; tag : "ReplaceText" } | { data : { text : string }; tag : "Copy" } | { data : { key : string; value : string | null }; tag : "WriteLocalStorage" } | { data : { key : string }; tag : "ReadLocalStorage" } | { data : { tab : JsonValue }; tag : "ReleaseTab" } | { tag : "AcquireTab" } | { data : { mic : JsonValue }; tag : "ReleaseMic" } | { data : { device : string }; tag : "AcquireMic" } | { data : { cam : JsonValue }; tag : "ReleaseCam" } | { data : { device : string }; tag : "AcquireCam" } | { data : { kind : "Mic" | "Cam"; order : "Previous" | "Next" }; tag : "ListDevices" } | { data : { bands : { audio : JsonValue; offset : number }[]; cams : { binding : number; cam : JsonValue }[]; gpu : JsonValue; pipeline : JsonValue; samplers : number[]; tabs : { binding : number; tab : JsonValue }[]; uniforms : { offset : number; scalar : "U32" | "I32" | "F32"; values : number[] }[]; volumes : { audio : JsonValue; offset : number }[] }; tag : "Draw" } | { data : { cams : number[]; code : string; gpu : JsonValue; samplers : number[] }; tag : "CompileShader" } | { data : { canvas : string }; tag : "AcquireGpu" };
+export type FromElm =
+  | {
+      data: {
+        end: number;
+        from: number;
+        id: string;
+        start: number;
+        text: string;
+        to: number;
+      };
+      tag: "ReplaceText";
+    }
+  | { data: { text: string }; tag: "Copy" }
+  | { data: { key: string; value: string | null }; tag: "WriteLocalStorage" }
+  | { data: { key: string }; tag: "ReadLocalStorage" }
+  | { data: { tab: JsonValue }; tag: "ReleaseTab" }
+  | { tag: "AcquireTab" }
+  | { data: { mic: JsonValue }; tag: "ReleaseMic" }
+  | { data: { device: string }; tag: "AcquireMic" }
+  | { data: { cam: JsonValue }; tag: "ReleaseCam" }
+  | { data: { device: string }; tag: "AcquireCam" }
+  | {
+      data: { kind: "Mic" | "Cam"; order: "Previous" | "Next" };
+      tag: "ListDevices";
+    }
+  | {
+      data: {
+        bands: { audio: JsonValue; offset: number }[];
+        cams: { binding: number; cam: JsonValue }[];
+        gpu: JsonValue;
+        pipeline: JsonValue;
+        samplers: number[];
+        tabs: { binding: number; tab: JsonValue }[];
+        uniforms: {
+          offset: number;
+          scalar: "U32" | "I32" | "F32";
+          values: number[];
+        }[];
+        volumes: { audio: JsonValue; offset: number }[];
+      };
+      tag: "Draw";
+    }
+  | {
+      data: {
+        cams: number[];
+        code: string;
+        gpu: JsonValue;
+        samplers: number[];
+      };
+      tag: "CompileShader";
+    }
+  | { data: { canvas: string }; tag: "AcquireGpu" };
 
-export type ToElm = { gpu : JsonValue; tag : "AcquireGpuOk" } | { error : string; tag : "AcquireGpuErr" } | { code : string; pipeline : JsonValue; tag : "CompileShaderOk" } | { code : string; error : string; faults : { end : number; line : number; start : number }[]; tag : "CompileShaderErr" } | { error : string; tag : "GpuLost" } | { devices : { id : string; label : string }[]; kind : "Cam" | "Mic"; order : "Next" | "Previous"; tag : "ListDevicesOk" } | { error : string; kind : "Cam" | "Mic"; tag : "ListDevicesErr" } | { cam : JsonValue; device : string; tag : "AcquireCamOk" } | { device : string; error : string; tag : "AcquireCamErr" } | { device : string; tag : "CamLost" } | { device : string; mic : JsonValue; tag : "AcquireMicOk" } | { device : string; error : string; tag : "AcquireMicErr" } | { device : string; tag : "MicLost" } | { audio : boolean; tab : JsonValue; tag : "AcquireTabOk" } | { error : string; tag : "AcquireTabErr" } | { tag : "TabLost" } | { key : string; tag : "ReadLocalStorageOk"; value : string | null } | { error : string; key : string; tag : "ReadLocalStorageErr" } | { key : string; tag : "WriteLocalStorageOk" } | { error : string; key : string; tag : "WriteLocalStorageErr" } | { tag : "CopyOk" } | { error : string; tag : "CopyErr" } | { tag : "ReplaceTextOk" } | { error : string; tag : "ReplaceTextErr" };
+export type ToElm =
+  | { gpu: JsonValue; tag: "AcquireGpuOk" }
+  | { error: string; tag: "AcquireGpuErr" }
+  | { code: string; pipeline: JsonValue; tag: "CompileShaderOk" }
+  | {
+      code: string;
+      error: string;
+      faults: { end: number; line: number; start: number }[];
+      tag: "CompileShaderErr";
+    }
+  | { error: string; tag: "GpuLost" }
+  | {
+      devices: { id: string; label: string }[];
+      kind: "Cam" | "Mic";
+      order: "Next" | "Previous";
+      tag: "ListDevicesOk";
+    }
+  | { error: string; kind: "Cam" | "Mic"; tag: "ListDevicesErr" }
+  | { cam: JsonValue; device: string; tag: "AcquireCamOk" }
+  | { device: string; error: string; tag: "AcquireCamErr" }
+  | { device: string; tag: "CamLost" }
+  | { device: string; mic: JsonValue; tag: "AcquireMicOk" }
+  | { device: string; error: string; tag: "AcquireMicErr" }
+  | { device: string; tag: "MicLost" }
+  | { audio: boolean; tab: JsonValue; tag: "AcquireTabOk" }
+  | { error: string; tag: "AcquireTabErr" }
+  | { tag: "TabLost" }
+  | { key: string; tag: "ReadLocalStorageOk"; value: string | null }
+  | { error: string; key: string; tag: "ReadLocalStorageErr" }
+  | { key: string; tag: "WriteLocalStorageOk" }
+  | { error: string; key: string; tag: "WriteLocalStorageErr" }
+  | { tag: "CopyOk" }
+  | { error: string; tag: "CopyErr" }
+  | { tag: "ReplaceTextOk" }
+  | { error: string; tag: "ReplaceTextErr" };
 
-export type Flags = { draft : string | null; good : string | null; platform : "Mac" | "Other" };
+export type Flags = { platform: "Mac" | "Other" };
 
 export namespace Main {
   function init(options: { node?: HTMLElement | null; flags: Flags }): ElmApp;

@@ -258,6 +258,11 @@ struct Uniforms {
 @group(0) @binding(1) var cam: texture_external; // @cam.frame
 @group(0) @binding(2) var bilinear: sampler;     // @sampler
 
+// Start at the screen center until the mouse moves.
+fn prismCenter() -> vec2f {
+    return select(u.mouse, 0.5 * u.resolution, all(u.mouse == vec2f(0)));
+}
+
 // The flat values are the same for every pixel, so the vertex shader
 // computes them once.
 struct VertexOutput {
@@ -265,6 +270,7 @@ struct VertexOutput {
     @location(0) @interpolate(flat) pastel: vec3f,
     @location(1) @interpolate(flat) rotation: vec4f,
     @location(2) @interpolate(flat) depthScale: f32,
+    @location(3) @interpolate(flat) center: vec2f,
 }
 
 // One triangle, larger than the screen, covers every pixel.
@@ -275,14 +281,20 @@ fn vertex(@builtin(vertex_index) i: u32) -> VertexOutput {
     let interval = floor(u.time * u.bpm / 240.0);
     let hue = fract(sin(interval * 127.1 + 311.7) * 43758.5453);
     let pastel = 0.8 + 0.2 * cos(hue * 6.283185 + vec3f(0, 2.0944, 4.1888));
-    // The mouse turns the prism: a full turn across, half a turn down.
-    let pointer = u.mouse / u.resolution - 0.5;
-    let angle = vec2f(0.42, -0.28) + pointer * vec2f(6.283185, 3.141593);
+    // Face the viewer at the center, then turn with the mouse.
+    let pointer = prismCenter() / u.resolution - 0.5;
+    let angle = pointer * vec2f(6.283185, 3.141593);
     let rotation = vec4f(sin(angle), cos(angle));
     // Bass brings the prism closer, and it moves back as the bass fades.
     let bass = smoothstep(0.02, 0.85, u.bands.x);
-    let depthScale = mix(1.18, 0.68, bass);
-    return VertexOutput(vec4f(corner * 2 - 1, 0, 1), pastel, rotation, depthScale);
+    // Keep the whole triangle visible at the initial position.
+    let fit = max(0.94, 1.08 * u.resolution.y / u.resolution.x);
+    let depthScale = max(mix(1.18, 0.68, bass), fit);
+    // The triangle extends one radius above its origin and half below.
+    // Shift its origin down so its visible bounds are centered.
+    let axis = vec2f(rotation.x * rotation.y, rotation.w);
+    let center = prismCenter() + axis * (0.14 * u.resolution.y / depthScale);
+    return VertexOutput(vec4f(corner * 2 - 1, 0, 1), pastel, rotation, depthScale, center);
 }
 
 // A point on a circle around the origin.
@@ -314,7 +326,7 @@ fn brightness(pixel: vec2f) -> f32 {
 fn scene(pixel: vec2f, pastel: vec3f) -> vec3f {
     // The dark parts of the camera stand out as the person.
     let person = smoothstep(0.35, 0.45, brightness(pixel));
-    let point = (pixel - u.mouse) / u.resolution.y;
+    let point = (pixel - prismCenter()) / u.resolution.y;
     // The louder the sound, the wider the orbit.
     let spread = 0.405 + 2.25 * u.volume;
     let c = circle(point, orbit(u.time, spread), u.bands.x);
@@ -335,8 +347,8 @@ fn scene(pixel: vec2f, pastel: vec3f) -> vec3f {
 fn fragment(input: VertexOutput) -> @location(0) vec4f {
     let position = input.position;
     let pastel = input.pastel;
-    // The prism is centered on the mouse.
-    let point = (position.xy - u.mouse) * input.depthScale / u.resolution.y;
+    // Center the triangular face on the screen or the mouse.
+    let point = (position.xy - input.center) * input.depthScale / u.resolution.y;
     let radius = 0.56;
     // Too far away to touch the prism or its glow.
     if (dot(point, point) > 0.81) {

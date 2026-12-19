@@ -1,4 +1,4 @@
-module InteropDefinitions exposing (Cam, Fault, Flags, FromElm(..), Gpu, Kind(..), Mic, Pipeline, Sound(..), Tab, ToElm(..), interop, sound)
+module InteropDefinitions exposing (Cam, Fault, Flags, FromElm(..), Gpu, Kind(..), Mic, Order(..), Pipeline, Platform(..), Sound(..), Tab, ToElm(..), interop, sound)
 
 import Json.Decode
 import Json.Encode
@@ -55,7 +55,7 @@ type FromElm
     = AcquireGpu { canvas : String }
     | CompileShader { gpu : Gpu, code : String, cams : List Int, samplers : List Int }
     | Draw { gpu : Gpu, pipeline : Pipeline, uniforms : List { offset : Int, scalar : Uniform.Scalar, values : List Float }, cams : List { binding : Int, cam : Cam }, tabs : List { binding : Int, tab : Tab }, samplers : List Int, volumes : List { offset : Int, audio : Mic }, bands : List { offset : Int, audio : Mic } }
-    | ListDevices { kind : Kind }
+    | ListDevices { kind : Kind, order : Order }
     | AcquireCam { device : String }
     | ReleaseCam { cam : Cam }
     | AcquireMic { device : String }
@@ -84,7 +84,7 @@ type ToElm
     | CompileShaderOk { pipeline : Pipeline, code : String }
     | CompileShaderErr { code : String, error : String, faults : List Fault }
     | GpuLost { error : String }
-    | ListDevicesOk { kind : Kind, devices : List { id : String, label : String } }
+    | ListDevicesOk { kind : Kind, order : Order, devices : List { id : String, label : String } }
     | ListDevicesErr { kind : Kind, error : String }
     | AcquireCamOk { device : String, cam : Cam }
     | AcquireCamErr { device : String, error : String }
@@ -106,7 +106,17 @@ type ToElm
 
 
 type alias Flags =
-    { draft : Maybe String, good : Maybe String }
+    { draft : Maybe String, good : Maybe String, platform : Platform }
+
+
+type Platform
+    = Mac
+    | Other
+
+
+type Order
+    = Next
+    | Previous
 
 
 fromElm : Encoder FromElm
@@ -221,6 +231,21 @@ fromElm =
                         )
                         |> TsEncode.variantLiteral (Json.Encode.string "Cam")
                         |> TsEncode.variantLiteral (Json.Encode.string "Mic")
+                        |> TsEncode.buildUnion
+                    )
+                , TsEncode.required "order"
+                    .order
+                    (TsEncode.union
+                        (\forward backward value ->
+                            case value of
+                                Next ->
+                                    forward
+
+                                Previous ->
+                                    backward
+                        )
+                        |> TsEncode.variantLiteral (Json.Encode.string "Next")
+                        |> TsEncode.variantLiteral (Json.Encode.string "Previous")
                         |> TsEncode.buildUnion
                     )
                 ]
@@ -341,7 +366,7 @@ toElm =
         , ( "CompileShaderOk", TsDecode.map2 (\pipeline code -> CompileShaderOk { pipeline = pipeline, code = code }) (TsDecode.field "pipeline" (TsDecode.map PipelineHandle TsDecode.value)) (TsDecode.field "code" TsDecode.string) )
         , ( "CompileShaderErr", TsDecode.map3 (\code error faults -> CompileShaderErr { code = code, error = error, faults = faults }) (TsDecode.field "code" TsDecode.string) (TsDecode.field "error" TsDecode.string) (TsDecode.field "faults" (TsDecode.list fault)) )
         , ( "GpuLost", TsDecode.map (\error -> GpuLost { error = error }) (TsDecode.field "error" TsDecode.string) )
-        , ( "ListDevicesOk", TsDecode.map2 (\found devices -> ListDevicesOk { kind = found, devices = devices }) (TsDecode.field "kind" kind) (TsDecode.field "devices" (TsDecode.list entry)) )
+        , ( "ListDevicesOk", TsDecode.map3 (\found turn devices -> ListDevicesOk { kind = found, order = turn, devices = devices }) (TsDecode.field "kind" kind) (TsDecode.field "order" order) (TsDecode.field "devices" (TsDecode.list entry)) )
         , ( "ListDevicesErr", TsDecode.map2 (\found error -> ListDevicesErr { kind = found, error = error }) (TsDecode.field "kind" kind) (TsDecode.field "error" TsDecode.string) )
         , ( "AcquireCamOk", TsDecode.map2 (\device cam -> AcquireCamOk { device = device, cam = cam }) (TsDecode.field "device" TsDecode.string) (TsDecode.field "cam" (TsDecode.map CamHandle TsDecode.value)) )
         , ( "AcquireCamErr", TsDecode.map2 (\device error -> AcquireCamErr { device = device, error = error }) (TsDecode.field "device" TsDecode.string) (TsDecode.field "error" TsDecode.string) )
@@ -386,6 +411,14 @@ kind =
         ]
 
 
+order : Decoder Order
+order =
+    TsDecode.oneOf
+        [ TsDecode.literal Next (Json.Encode.string "Next")
+        , TsDecode.literal Previous (Json.Encode.string "Previous")
+        ]
+
+
 entry : Decoder { id : String, label : String }
 entry =
     TsDecode.map2 (\id label -> { id = id, label = label })
@@ -403,6 +436,13 @@ fault =
 
 flags : Decoder Flags
 flags =
-    TsDecode.map2 Flags
+    TsDecode.map3 Flags
         (TsDecode.field "draft" (TsDecode.nullable TsDecode.string))
         (TsDecode.field "good" (TsDecode.nullable TsDecode.string))
+        (TsDecode.field "platform"
+            (TsDecode.oneOf
+                [ TsDecode.literal Mac (Json.Encode.string "Mac")
+                , TsDecode.literal Other (Json.Encode.string "Other")
+                ]
+            )
+        )

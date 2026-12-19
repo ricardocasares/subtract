@@ -28,7 +28,7 @@ startWith saved =
         , update = Main.update
         , view = Main.view
         }
-        |> ProgramTest.start (Encode.object [ ( "draft", saved.draft ), ( "good", saved.good ) ])
+        |> ProgramTest.start (flags "Mac" saved)
 
 
 suite : Test
@@ -74,23 +74,119 @@ suite =
                     |> ProgramTest.update (Main.Tapped 1000)
                     |> showing "060"
                     |> ProgramTest.done
-        , test "escape taps on release, unless an arrow stepped the tempo" <|
+        , test "option + T taps on the way down, and option + minus or equal step the tempo" <|
             \_ ->
                 let
-                    send msgs test_ =
-                        List.foldl ProgramTest.update test_ msgs
-
                     shows bpm =
                         ProgramTest.ensureViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" ("Tap tempo: " ++ bpm ++ " BPM")) ]
                 in
                 start
-                    |> send [ Main.EscapePressed 0, Main.EscapeReleased, Main.EscapePressed 500, Main.EscapeReleased ]
+                    |> press (option "KeyT" ++ [ ( "timeStamp", Encode.float 0 ) ])
+                    |> press (option "KeyT" ++ [ ( "timeStamp", Encode.float 500 ) ])
                     |> shows "120"
-                    |> send [ Main.EscapePressed 900, Main.Nudged 1, Main.Nudged 1, Main.EscapeReleased ]
+                    |> press (option "KeyT" ++ [ ( "timeStamp", Encode.float 600 ), ( "repeat", Encode.bool True ) ])
+                    |> shows "120"
+                    |> press (option "Equal")
+                    |> press (option "Equal" ++ [ ( "repeat", Encode.bool True ) ])
                     |> shows "122"
-                    |> send [ Main.EscapePressed 1200, Main.Nudged -1, Main.EscapeReleased ]
+                    |> press (option "Minus")
                     |> shows "121"
                     |> ProgramTest.done
+        , test "escape does not tap" <|
+            \_ ->
+                start
+                    |> press (plain "Escape" ++ [ ( "timeStamp", Encode.float 0 ), editing "" 0 0 ])
+                    |> press (plain "Escape" ++ [ ( "timeStamp", Encode.float 500 ), editing "" 0 0 ])
+                    |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Tap tempo") ]
+        , test "command is the modifier on a Mac, control anywhere else" <|
+            \_ ->
+                [ ( "Mac", "metaKey" ), ( "Mac", "ctrlKey" ), ( "Other", "ctrlKey" ), ( "Other", "metaKey" ) ]
+                    |> List.map (\( platform, modifier ) -> decoded platform [ ( modifier, Encode.bool True ), ( "key", Encode.string "Enter" ) ])
+                    |> Expect.equal [ Ok Main.RenderPressed, Err (), Ok Main.RenderPressed, Err () ]
+        , test "a held shortcut acts once" <|
+            \_ ->
+                decoded "Mac" (command "Enter" ++ [ ( "repeat", Encode.bool True ) ])
+                    |> Expect.equal (Ok Main.KeyRepeated)
+        , test "command D works with caps lock on" <|
+            \_ ->
+                decoded "Mac" (command "D" ++ [ editing "a b a" 0 1 ])
+                    |> Expect.equal (Ok (Main.OccurrencePressed { value = "a b a", start = 0, end = 1 }))
+        , test "option C and M switch to the next device, with shift to the previous" <|
+            \_ ->
+                [ option "KeyC", option "KeyC" ++ [ ( "shiftKey", Encode.bool True ) ], option "KeyM", option "KeyM" ++ [ ( "shiftKey", Encode.bool True ) ] ]
+                    |> List.map (decoded "Mac")
+                    |> Expect.equal [ Ok (Main.CamPressed Interop.Next), Ok (Main.CamPressed Interop.Previous), Ok (Main.MicPressed Interop.Next), Ok (Main.MicPressed Interop.Previous) ]
+        , test "option with command or control is left to the browser" <|
+            \_ ->
+                [ option "KeyC" ++ [ ( "metaKey", Encode.bool True ) ], option "KeyC" ++ [ ( "ctrlKey", Encode.bool True ) ], option "KeyR" ++ [ ( "metaKey", Encode.bool True ) ] ]
+                    |> List.map (decoded "Mac")
+                    |> Expect.equal [ Err (), Err (), Err () ]
+        , test "the previous device from none is the last one" <|
+            \_ ->
+                start
+                    |> interop [ ( "tag", Encode.string "ListDevicesOk" ), ( "kind", Encode.string "Cam" ), ( "order", Encode.string "Previous" ), ( "devices", Encode.list Encode.object [ [ ( "id", Encode.string "a" ), ( "label", Encode.string "A" ) ], [ ( "id", Encode.string "b" ), ( "label", Encode.string "B" ) ] ] ) ]
+                    |> ProgramTest.ensureView (Query.find [ Selector.attribute (Html.Attributes.attribute "aria-label" "B") ] >> Query.has [ Selector.text "2" ])
+                    |> interop [ ( "tag", Encode.string "ListDevicesOk" ), ( "kind", Encode.string "Cam" ), ( "order", Encode.string "Previous" ), ( "devices", Encode.list Encode.object [ [ ( "id", Encode.string "a" ), ( "label", Encode.string "A" ) ], [ ( "id", Encode.string "b" ), ( "label", Encode.string "B" ) ] ] ) ]
+                    |> ProgramTest.expectView (Query.find [ Selector.attribute (Html.Attributes.attribute "aria-label" "A") ] >> Query.has [ Selector.text "1" ])
+        , test "escape leaves the cursors, then lets tab leave the editor until something is typed" <|
+            \_ ->
+                let
+                    tab =
+                        plain "Tab" ++ [ editing "a b a" 0 1 ]
+
+                    tabs expected test_ =
+                        test_
+                            |> ProgramTest.ensureView
+                                (Event.simulate (keydown tab)
+                                    >> Event.toResult
+                                    >> Result.map (\_ -> ())
+                                    >> Result.mapError (\_ -> ())
+                                    >> Expect.equal expected
+                                )
+                in
+                start
+                    |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) (Event.input "a b a")
+                    |> press (command "d" ++ [ editing "a b a" 0 1 ])
+                    |> ProgramTest.ensureViewHas [ Selector.id "cursor" ]
+                    |> press (plain "Escape" ++ [ editing "a b a" 0 1 ])
+                    |> ProgramTest.ensureViewHasNot [ Selector.id "cursor" ]
+                    |> tabs (Ok ())
+                    |> press (plain "Escape" ++ [ editing "a b a" 0 1 ])
+                    |> tabs (Err ())
+                    |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) (Event.input "a b a c")
+                    |> tabs (Ok ())
+                    |> ProgramTest.done
+        , test "command shift enter asks Open AI, and escape cancels" <|
+            \_ ->
+                start
+                    |> signIn
+                    |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) (Event.input "// x")
+                    |> interop [ ( "tag", Encode.string "AcquireGpuOk" ), ( "gpu", Encode.null ) ]
+                    |> interop [ ( "tag", Encode.string "CompileShaderOk" ), ( "code", Encode.string "// x" ), ( "pipeline", Encode.null ) ]
+                    |> press (command "Enter" ++ [ ( "shiftKey", Encode.bool True ), editing "// x" 4 4 ])
+                    |> ProgramTest.ensureViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Asking Open AI…") ]
+                    |> press (plain "Escape")
+                    |> ProgramTest.expectViewHasNot [ Selector.attribute (Html.Attributes.attribute "aria-label" "Asking Open AI…") ]
+        , test "command K opens and closes the shortcuts, which keep the other keys out" <|
+            \_ ->
+                start
+                    |> press (command "k")
+                    |> ProgramTest.ensureViewHas [ Selector.id "shortcuts", Selector.attribute (Html.Attributes.attribute "open" "") ]
+                    |> ProgramTest.ensureView
+                        (\view ->
+                            [ option "KeyR", option "KeyC", command "e" ]
+                                |> List.map (\fields -> Event.simulate (keydown fields) view |> Event.toResult |> Result.mapError (\_ -> ()))
+                                |> Expect.equal [ Err (), Err (), Err () ]
+                        )
+                    |> press (command "k")
+                    |> ProgramTest.expectViewHasNot [ Selector.id "shortcuts", Selector.attribute (Html.Attributes.attribute "open" "") ]
+        , test "the shortcuts have a button to reset the editor to the demo" <|
+            \_ ->
+                start
+                    |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) (Event.input "mine")
+                    |> press (command "k")
+                    |> ProgramTest.simulateDomEvent (Query.find [ Selector.tag "button", Selector.containing [ Selector.text "Reset to the demo code" ] ]) Event.click
+                    |> ProgramTest.expectViewHasNot [ Selector.id "shortcuts", Selector.attribute (Html.Attributes.attribute "open" "") ]
         , test "a dot blinks once a beat, only when there is a tempo" <|
             \_ ->
                 start
@@ -131,7 +227,7 @@ suite =
                     |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) (Event.input "@group(0) @binding(1) var cam: texture_external; // @cam.frame")
                     |> interop [ ( "tag", Encode.string "AcquireGpuOk" ), ( "gpu", Encode.null ) ]
                     |> interop [ ( "tag", Encode.string "CompileShaderOk" ), ( "code", Encode.string "@group(0) @binding(1) var cam: texture_external; // @cam.frame" ), ( "pipeline", Encode.null ) ]
-                    |> interop [ ( "tag", Encode.string "ListDevicesOk" ), ( "kind", Encode.string "Cam" ), ( "devices", Encode.list Encode.object [ [ ( "id", Encode.string "a" ), ( "label", Encode.string "A" ) ] ] ) ]
+                    |> interop [ ( "tag", Encode.string "ListDevicesOk" ), ( "kind", Encode.string "Cam" ), ( "order", Encode.string "Next" ), ( "devices", Encode.list Encode.object [ [ ( "id", Encode.string "a" ), ( "label", Encode.string "A" ) ] ] ) ]
                     |> interop [ ( "tag", Encode.string "AcquireCamOk" ), ( "device", Encode.string "a" ), ( "cam", Encode.null ) ]
                     |> ProgramTest.ensureViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Shader running") ]
                     |> interop [ ( "tag", Encode.string "CamLost" ), ( "device", Encode.string "a" ) ]
@@ -141,15 +237,7 @@ suite =
                 start
                     |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) (Event.input "a b a")
                     |> ProgramTest.ensureViewHasNot [ Selector.id "cursor" ]
-                    |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ])
-                        (Event.custom "keydown"
-                            (Encode.object
-                                [ ( "metaKey", Encode.bool True )
-                                , ( "key", Encode.string "d" )
-                                , ( "target", Encode.object [ ( "value", Encode.string "a b a" ), ( "selectionStart", Encode.int 0 ), ( "selectionEnd", Encode.int 1 ) ] )
-                                ]
-                            )
-                        )
+                    |> press (command "d" ++ [ editing "a b a" 0 1 ])
                     |> ProgramTest.ensureViewHas [ Selector.id "cursor", Selector.containing [ Selector.text "a" ] ]
                     |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) Event.mouseDown
                     |> ProgramTest.expectViewHasNot [ Selector.id "cursor" ]
@@ -281,15 +369,11 @@ suite =
                     |> interop [ ( "tag", Encode.string "AcquireGpuOk" ), ( "gpu", Encode.null ) ]
                     |> interop [ ( "tag", Encode.string "CompileShaderOk" ), ( "code", Encode.string good ), ( "pipeline", Encode.null ) ]
                     |> ProgramTest.expectView camera
-        , test "option + R goes back to the last rendered code, with shift to the demo" <|
+        , test "option + R goes back to the last rendered code, and shift no longer resets" <|
             \_ ->
-                List.map (pressedR >> Event.toResult) [ { meta = False, shift = False }, { meta = False, shift = True } ]
-                    |> Expect.equal [ Ok Main.RevertPressed, Ok Main.ResetPressed ]
-        , test "option + cmd + R is left to the browser" <|
-            \_ ->
-                pressedR { meta = True, shift = False }
-                    |> Event.toResult
-                    |> Expect.err
+                [ option "KeyR", option "KeyR" ++ [ ( "shiftKey", Encode.bool True ) ] ]
+                    |> List.map (decoded "Mac")
+                    |> Expect.equal [ Ok Main.RevertPressed, Err () ]
         , test "going back shows the hidden editor, unless there is nothing to go back from" <|
             \_ ->
                 start
@@ -314,9 +398,9 @@ suite =
                     |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Pick a camera · Pick a microphone") ]
         , test "the status bar items have a tooltip with their label and shortcut" <|
             \_ ->
-                start
-                    |> Expect.all
-                        (List.map
+                let
+                    tips platform =
+                        List.map
                             (\( label, keys ) ->
                                 ProgramTest.expectView
                                     (Query.findAll [ Selector.attribute (Html.Attributes.attribute "role" "tooltip"), Selector.containing [ Selector.text label ] ]
@@ -324,13 +408,26 @@ suite =
                                         >> Query.has (List.map (\key -> Selector.containing [ Selector.tag "kbd", Selector.containing [ Selector.text key ] ]) keys)
                                     )
                             )
+                            >> (\expectations -> Expect.all expectations (ProgramTest.createElement { init = Main.init, update = Main.update, view = Main.view } |> ProgramTest.start (flags platform { draft = Encode.null, good = Encode.null })))
+                in
+                Expect.all
+                    [ \_ ->
+                        tips "Mac"
                             [ ( "No camera", [ "⌥", "C" ] )
                             , ( "No microphone", [ "⌥", "M" ] )
-                            , ( "Share a tab", [ "⌥", "T" ] )
+                            , ( "Share a tab", [ "⌥", "S" ] )
+                            , ( "Tap tempo", [ "⌥", "T" ] )
                             , ( "Render", [ "⌘", "↵" ] )
                             , ( "Keyboard shortcuts", [ "⌘", "K" ] )
                             ]
-                        )
+                    , \_ ->
+                        tips "Other"
+                            [ ( "No camera", [ "Alt", "C" ] )
+                            , ( "Render", [ "Ctrl", "↵" ] )
+                            , ( "Keyboard shortcuts", [ "Ctrl", "K" ] )
+                            ]
+                    ]
+                    ()
         , test "the keyboard button opens the shortcuts until they are closed" <|
             \_ ->
                 start
@@ -347,23 +444,61 @@ interop fields =
     ProgramTest.update (Main.GotInterop (Decode.decodeValue (TsDecode.decoder Interop.interop.toElm) (Encode.object fields)))
 
 
-pressedR : { meta : Bool, shift : Bool } -> Event.Event Main.Msg
-pressedR { meta, shift } =
-    Main.view (Tuple.first (Main.init Encode.null))
-        |> Query.fromHtml
-        |> Query.find [ Selector.id "editor" ]
-        |> Event.simulate
-            (Event.custom "keydown"
-                (Encode.object
-                    [ ( "altKey", Encode.bool True )
-                    , ( "metaKey", Encode.bool meta )
-                    , ( "shiftKey", Encode.bool shift )
-                    , ( "repeat", Encode.bool False )
-                    , ( "code", Encode.string "KeyR" )
-                    , ( "key", Encode.string "®" )
-                    ]
-                )
+flags : String -> { draft : Encode.Value, good : Encode.Value } -> Encode.Value
+flags platform saved =
+    Encode.object [ ( "draft", saved.draft ), ( "good", saved.good ), ( "platform", Encode.string platform ) ]
+
+
+keydown : List ( String, Encode.Value ) -> ( String, Encode.Value )
+keydown fields =
+    Event.custom "keydown"
+        (Encode.object
+            ([ ( "metaKey", Encode.bool False )
+             , ( "ctrlKey", Encode.bool False )
+             , ( "altKey", Encode.bool False )
+             , ( "shiftKey", Encode.bool False )
+             , ( "repeat", Encode.bool False )
+             , ( "key", Encode.string "" )
+             , ( "code", Encode.string "" )
+             , ( "timeStamp", Encode.float 0 )
+             ]
+                ++ fields
             )
+        )
+
+
+plain : String -> List ( String, Encode.Value )
+plain key =
+    [ ( "key", Encode.string key ) ]
+
+
+command : String -> List ( String, Encode.Value )
+command key =
+    [ ( "metaKey", Encode.bool True ), ( "key", Encode.string key ) ]
+
+
+option : String -> List ( String, Encode.Value )
+option code =
+    [ ( "altKey", Encode.bool True ), ( "code", Encode.string code ), ( "key", Encode.string "®" ) ]
+
+
+editing : String -> Int -> Int -> ( String, Encode.Value )
+editing value from to =
+    ( "target", Encode.object [ ( "value", Encode.string value ), ( "selectionStart", Encode.int from ), ( "selectionEnd", Encode.int to ) ] )
+
+
+press : List ( String, Encode.Value ) -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg) -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg)
+press fields =
+    ProgramTest.simulateDomEvent identity (keydown fields)
+
+
+decoded : String -> List ( String, Encode.Value ) -> Result () Main.Msg
+decoded platform fields =
+    Main.view (Tuple.first (Main.init (flags platform { draft = Encode.null, good = Encode.null })))
+        |> Query.fromHtml
+        |> Event.simulate (keydown fields)
+        |> Event.toResult
+        |> Result.mapError (\_ -> ())
 
 
 fault : Int -> Int -> Int -> Encode.Value

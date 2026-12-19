@@ -38,7 +38,11 @@ const {
   },
 } = Elm.Main.init({
   node: document.getElementById("app"),
-  flags: { draft, good },
+  flags: {
+    draft,
+    good,
+    platform: /Mac|iPhone|iPad/.test(navigator.platform) ? "Mac" : "Other",
+  },
 });
 
 //-- PORTS:SUBSCRIBE
@@ -255,7 +259,7 @@ subscribe(async (msg) => {
     }
 
     case "ListDevices": {
-      const { kind } = msg.data;
+      const { kind, order } = msg.data;
       const input = kind === "Cam" ? "videoinput" : "audioinput";
 
       try {
@@ -274,6 +278,7 @@ subscribe(async (msg) => {
         return send({
           tag: "ListDevicesOk",
           kind,
+          order,
           devices: (await navigator.mediaDevices.enumerateDevices())
             .filter((device) => device.kind === input && device.deviceId)
             .map(({ deviceId, label }) => ({ id: deviceId, label })),

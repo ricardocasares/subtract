@@ -8,7 +8,7 @@ import Codex
 import Cursor
 import Diff
 import Html exposing (Html, button, canvas, dd, div, dl, dt, footer, pre, span, text, textarea)
-import Html.Attributes exposing (attribute, class, classList, disabled, height, href, id, rel, spellcheck, style, target, type_, value, width)
+import Html.Attributes exposing (attribute, class, classList, disabled, height, href, id, rel, spellcheck, style, tabindex, target, type_, value, width)
 import Html.Events exposing (custom, on, onClick, onMouseDown)
 import Html.Keyed
 import Html.Lazy
@@ -62,7 +62,8 @@ type alias Model =
     , mic : Input Interop.Mic
     , tab : Stream { handle : Interop.Tab, audio : Interop.Sound }
     , tap : Tap
-    , escape : Escape
+    , trap : Trap
+    , platform : Interop.Platform
     , gpu : Gpu
     , openai : OpenAi
     , preference : Preference
@@ -88,10 +89,9 @@ type alias Tap =
     { times : List Float, bpm : Float }
 
 
-type Escape
-    = Free
-    | Tapping Float
-    | Tuning
+type Trap
+    = Trapped
+    | Released
 
 
 type Editor
@@ -186,7 +186,7 @@ init : Decode.Value -> ( Model, Cmd Msg )
 init flags =
     let
         saved =
-            Result.withDefault { draft = Nothing, good = Nothing } (InteropPorts.decodeFlags flags)
+            Result.withDefault { draft = Nothing, good = Nothing, platform = Interop.Other } (InteropPorts.decodeFlags flags)
     in
     ( { code = Maybe.withDefault shader saved.draft
       , good = Maybe.withDefault shader saved.good
@@ -202,7 +202,8 @@ init flags =
       , mic = Off
       , tab = Closed
       , tap = { times = [], bpm = 0 }
-      , escape = Free
+      , trap = Trapped
+      , platform = saved.platform
       , gpu = Acquiring
       , openai = SignedOut
       , preference = { model = Nothing, effort = Nothing, speed = Codex.Standard }
@@ -481,14 +482,29 @@ drop flow =
             Keep
 
 
-listed : List { id : String, label : String } -> Input handle -> ( Input handle, Action handle )
-listed devices input =
+listed : Interop.Order -> List { id : String, label : String } -> Input handle -> ( Input handle, Action handle )
+listed order devices input =
     case input of
         Picked picked ->
-            ( next (Just picked.device.id) 1 devices, drop picked.stream )
+            ( turn order (Just picked.device.id) devices, drop picked.stream )
 
         _ ->
-            ( next Nothing 1 devices, Keep )
+            ( turn order Nothing devices, Keep )
+
+
+turn : Interop.Order -> Maybe String -> List { id : String, label : String } -> Input handle
+turn order current devices =
+    case order of
+        Interop.Next ->
+            next current 1 devices
+
+        Interop.Previous ->
+            case next current 1 (List.reverse devices) of
+                Picked picked ->
+                    Picked { picked | place = List.length devices + 1 - picked.place }
+
+                input ->
+                    input
 
 
 next : Maybe String -> Int -> List { id : String, label : String } -> Input handle
@@ -763,14 +779,13 @@ type Msg
     | PatchesPlaced
     | Ticked Float
     | MouseMoved Float Float
-    | CamPressed
-    | MicPressed
+    | CamPressed Interop.Order
+    | MicPressed Interop.Order
     | SharePressed
     | Tapped Float
-    | EscapePressed Float
-    | EscapeReleased
-    | EscapeDropped
     | Nudged Int
+    | TrapReleased
+    | EditorBlurred
     | KeyRepeated
     | HidePressed
     | RevertPressed
@@ -809,6 +824,7 @@ update msg model =
                     moved =
                         { model
                             | code = code
+                            , trap = Trapped
                             , cursors =
                                 case marked code model.cursors of
                                     Just _ ->
@@ -898,7 +914,7 @@ update msg model =
             )
 
         CaretMoved ->
-            ( { model | cursors = Single }, Cmd.none )
+            ( { model | cursors = Single, trap = Trapped }, Cmd.none )
 
         SelectionChanged caret ->
             ( { model | caret = caret }, Cmd.none )
@@ -1091,11 +1107,11 @@ update msg model =
         MouseMoved x y ->
             ( { model | mouse = { x = x, y = y } }, Cmd.none )
 
-        CamPressed ->
-            ( model, InteropPorts.fromElm (Interop.ListDevices { kind = Interop.Cam }) )
+        CamPressed order ->
+            ( model, InteropPorts.fromElm (Interop.ListDevices { kind = Interop.Cam, order = order }) )
 
-        MicPressed ->
-            ( model, InteropPorts.fromElm (Interop.ListDevices { kind = Interop.Mic }) )
+        MicPressed order ->
+            ( model, InteropPorts.fromElm (Interop.ListDevices { kind = Interop.Mic, order = order }) )
 
         SharePressed ->
             case ( (usage model.gpu).tab, model.tab ) of
@@ -1114,22 +1130,14 @@ update msg model =
         Tapped at ->
             ( { model | tap = tapped at model.tap }, Cmd.none )
 
-        EscapePressed at ->
-            ( { model | escape = Tapping at }, Cmd.none )
-
-        EscapeReleased ->
-            case model.escape of
-                Tapping at ->
-                    ( { model | escape = Free, tap = tapped at model.tap }, Cmd.none )
-
-                _ ->
-                    ( { model | escape = Free }, Cmd.none )
-
-        EscapeDropped ->
-            ( { model | escape = Free }, Cmd.none )
-
         Nudged step ->
-            ( { model | escape = Tuning, tap = nudged step model.tap }, Cmd.none )
+            ( { model | tap = nudged step model.tap }, Cmd.none )
+
+        TrapReleased ->
+            ( { model | trap = Released }, Cmd.none )
+
+        EditorBlurred ->
+            ( { model | trap = Trapped }, Cmd.none )
 
         KeyRepeated ->
             ( model, Cmd.none )
@@ -1146,7 +1154,7 @@ update msg model =
             replace { code = model.good, caret = min model.caret (String.length model.good) } model
 
         ResetPressed ->
-            replace { code = shader, caret = 0 } model
+            replace { code = shader, caret = 0 } { model | help = Dismissed }
 
         ResetReady { code, caret } ->
             ( model
@@ -1346,12 +1354,12 @@ update msg model =
         GotInterop (Ok (Interop.GpuLost _)) ->
             ( { model | gpu = Acquiring }, acquire )
 
-        GotInterop (Ok (Interop.ListDevicesOk { kind, devices })) ->
+        GotInterop (Ok (Interop.ListDevicesOk { kind, order, devices })) ->
             case kind of
                 Interop.Cam ->
                     let
                         ( input, action ) =
-                            listed devices model.cam
+                            listed order devices model.cam
 
                         ( settled, cmd ) =
                             settle { model | cam = input }
@@ -1361,7 +1369,7 @@ update msg model =
                 Interop.Mic ->
                     let
                         ( input, action ) =
-                            listed devices model.mic
+                            listed order devices model.mic
 
                         ( settled, cmd ) =
                             settle { model | mic = input }
@@ -1707,21 +1715,7 @@ subscriptions model =
     Sub.batch
         [ Sub.map GotInterop InteropPorts.toElm
         , Browser.Events.onResize Resized
-        , Browser.Events.onKeyDown (Decode.oneOf [ cycle, hide, reset, summon ])
-        , case model.help of
-            Dismissed ->
-                Browser.Events.onKeyDown escape
-
-            Summoned ->
-                Sub.none
-        , Browser.Events.onKeyUp released
-        , Browser.Events.onVisibilityChange (\_ -> EscapeDropped)
-        , case model.escape of
-            Free ->
-                Sub.none
-
-            _ ->
-                Browser.Events.onKeyDown (Decode.map Nudged arrow)
+        , Browser.Events.onKeyDown (Decode.map .message (stroke model))
         , Browser.Events.onMouseMove (Decode.map2 MouseMoved (Decode.field "clientX" Decode.float) (Decode.field "clientY" Decode.float))
         , case model.gpu of
             Acquired _ ->
@@ -1738,7 +1732,11 @@ subscriptions model =
 
 view : Model -> Html Msg
 view model =
-    div [ class "dark fixed inset-0 flex flex-col bg-black font-mono text-white" ]
+    let
+        glyph =
+            glyphs model.platform
+    in
+    div [ class "dark fixed inset-0 flex flex-col bg-black font-mono text-white", custom "keydown" (stroke model) ]
         [ canvas
             (id "canvas"
                 :: class "absolute inset-0 size-full"
@@ -1765,7 +1763,7 @@ view model =
                      , on "input" (Decode.map2 (<|) (Decode.oneOf [ unwound, Decode.succeed CodeChanged ]) (Decode.at [ "target", "value" ] Decode.string))
                      , onMouseDown CaretMoved
                      , on "selectionchange" (Decode.map SelectionChanged head)
-                     , custom "keydown" (Decode.succeed model.escape |> Decode.andThen editorKey)
+                     , on "blur" (Decode.succeed EditorBlurred)
                      ]
                         ++ (case model.cursors of
                                 Multiple _ ->
@@ -1796,11 +1794,11 @@ view model =
                     Broken message ->
                         tip message Nothing (span [ class "mx-1.5 size-2 rounded-full bg-red-400", attribute "role" "img", attribute "aria-label" message ] [])
                 , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
-                , toggle Phosphor.videoCamera Phosphor.videoCameraSlash "camera" "C" CamPressed (usage model.gpu).cam model.cam
+                , toggle Phosphor.videoCamera Phosphor.videoCameraSlash "camera" ( glyph.alt, [ "C" ] ) (CamPressed Interop.Next) (usage model.gpu).cam model.cam
                 , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
-                , toggle Phosphor.microphone Phosphor.microphoneSlash "microphone" "M" MicPressed (usage model.gpu).mic model.mic
+                , toggle Phosphor.microphone Phosphor.microphoneSlash "microphone" ( glyph.alt, [ "M" ] ) (MicPressed Interop.Next) (usage model.gpu).mic model.mic
                 , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
-                , share (usage model.gpu).tab model.tab
+                , share glyph.alt (usage model.gpu).tab model.tab
                 , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
                 , tip "Line and column" Nothing (Html.Lazy.lazy2 position model.caret model.code)
                 ]
@@ -1809,18 +1807,26 @@ view model =
                 , text "subtract"
                 ]
             , div [ class "flex shrink-0 items-center gap-0.5" ]
-                [ tip "Render" (Just ( "⌘", [ "↵" ] )) <|
+                [ tip "Render" (Just ( glyph.mod, [ "↵" ] )) <|
                     button
                         (Button.toAttributes (Button.new |> Button.ghost |> Button.extraSmall)
                             ++ [ class "rounded-sm! px-1.5! text-sm! font-normal!", type_ "button", attribute "aria-label" "Render", disabled (not (applicable model)), onClick RenderPressed ]
                         )
-                        [ text "⌘↵" ]
+                        [ text
+                            (case model.platform of
+                                Interop.Mac ->
+                                    "⌘↵"
+
+                                Interop.Other ->
+                                    "Ctrl ↵"
+                            )
+                        ]
                 , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
-                , tapper model.tap
+                , tapper glyph.alt model.tap
                 , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
                 , provider model.openai
                 , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
-                , tip "Keyboard shortcuts" (Just ( "⌘", [ "K" ] )) <|
+                , tip "Keyboard shortcuts" (Just ( glyph.mod, [ "K" ] )) <|
                     button
                         [ type_ "button"
                         , class "flex h-6 items-center rounded-sm px-1 outline-none hover:bg-muted hover:text-foreground"
@@ -1830,8 +1836,18 @@ view model =
                         [ Phosphor.keyboard Phosphor.Regular |> Phosphor.withClass "size-4" |> Phosphor.toHtml [] ]
                 ]
             ]
-        , shortcuts model.help
+        , shortcuts glyph model.help
         ]
+
+
+glyphs : Interop.Platform -> { mod : String, alt : String, shift : String }
+glyphs platform =
+    case platform of
+        Interop.Mac ->
+            { mod = "⌘", alt = "⌥", shift = "⇧" }
+
+        Interop.Other ->
+            { mod = "Ctrl", alt = "Alt", shift = "Shift" }
 
 
 position : Int -> String -> Html msg
@@ -1862,8 +1878,8 @@ tip label shortcut item =
             ]
 
 
-tapper : Tap -> Html Msg
-tapper { times, bpm } =
+tapper : String -> Tap -> Html Msg
+tapper alt { times, bpm } =
     let
         label =
             if bpm == 0 then
@@ -1872,7 +1888,7 @@ tapper { times, bpm } =
             else
                 "Tap tempo: " ++ String.fromInt (round bpm) ++ " BPM"
     in
-    tip label (Just ( "Esc", [] )) <|
+    tip label (Just ( alt, [ "T" ] )) <|
         button
             [ type_ "button"
             , class "flex h-6 items-center gap-1 rounded-sm px-1 tabular-nums outline-none hover:bg-muted hover:text-foreground"
@@ -1899,39 +1915,41 @@ tapper { times, bpm } =
             ]
 
 
-shortcuts : Help -> Html Msg
-shortcuts help =
+shortcuts : { mod : String, alt : String, shift : String } -> Help -> Html Msg
+shortcuts { mod, alt, shift } help =
     Dialog.new
         |> Dialog.id "shortcuts"
         |> Dialog.open (help == Summoned) HelpDismissed
         |> Dialog.title [ text "Keyboard shortcuts" ]
         |> Dialog.description [ text "Write a WGSL shader and it renders behind the code. Comments such as // @time or // @cam.frame feed its uniforms and textures." ]
         |> Dialog.content
-            [ dl [ class "grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-2" ]
+            [ dl [ class "grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-2 outline-none", tabindex -1, attribute "autofocus" "" ]
                 (List.concatMap
                     (\( pressed, does ) ->
                         [ dt [] [ combo pressed ]
                         , dd [ class "text-muted-foreground" ] [ text does ]
                         ]
                     )
-                    [ ( ( "⌘", [ "↵" ] ), "Render the shader" )
-                    , ( ( "⌥", [ "↵" ] ), "Ask Open AI about the comment, or cancel" )
+                    [ ( ( mod, [ "↵" ] ), "Render the shader" )
+                    , ( ( mod, [ shift, "↵" ] ), "Ask Open AI about the comment" )
                     , ( ( "⇥", [] ), "Indent the selected lines" )
-                    , ( ( "⇧", [ "⇥" ] ), "Outdent the selected lines" )
-                    , ( ( "⌘", [ "/" ] ), "Comment or uncomment the selected lines" )
-                    , ( ( "⌘", [ "D" ] ), "Select the word, then its next occurrence" )
-                    , ( ( "⌘", [ "E" ] ), "Hide or show the editor" )
-                    , ( ( "⌥", [ "R" ] ), "Go back to the last rendered code" )
-                    , ( ( "⌥", [ "⇧", "R" ] ), "Reset the editor to the demo code" )
-                    , ( ( "⌘", [ "K" ] ), "Show these shortcuts" )
-                    , ( ( "⌥", [ "C" ] ), "Switch to the next camera" )
-                    , ( ( "⌥", [ "M" ] ), "Switch to the next microphone" )
-                    , ( ( "⌥", [ "T" ] ), "Share a tab, or stop sharing it" )
-                    , ( ( "Esc", [] ), "Tap the beat to set // @tap.bpm" )
-                    , ( ( "Esc", [ "↑ ↓" ] ), "Step the tempo up or down" )
+                    , ( ( shift, [ "⇥" ] ), "Outdent the selected lines" )
+                    , ( ( mod, [ "/" ] ), "Comment or uncomment the selected lines" )
+                    , ( ( mod, [ "D" ] ), "Select the word, then its next occurrence" )
+                    , ( ( mod, [ "E" ] ), "Hide or show the editor" )
+                    , ( ( mod, [ "K" ] ), "Show or hide these shortcuts" )
+                    , ( ( "Esc", [] ), "Leave the other cursors, cancel Open AI, or let ⇥ leave the editor" )
+                    , ( ( alt, [ "C" ] ), "Switch to the next camera, with " ++ shift ++ " the previous" )
+                    , ( ( alt, [ "M" ] ), "Switch to the next microphone, with " ++ shift ++ " the previous" )
+                    , ( ( alt, [ "S" ] ), "Share a tab, or stop sharing it" )
+                    , ( ( alt, [ "T" ] ), "Tap the beat to set // @tap.bpm" )
+                    , ( ( alt, [ "- =" ] ), "Step the tempo down or up" )
+                    , ( ( alt, [ "R" ] ), "Go back to the last rendered code" )
                     ]
                 )
             ]
+        |> Dialog.footer []
+            [ button (Button.toAttributes (Button.new |> Button.outline |> Button.small) ++ [ type_ "button", onClick ResetPressed ]) [ text "Reset to the demo code" ] ]
         |> Dialog.toHtml [ class "font-sans sm:max-w-md" ]
 
 
@@ -2182,8 +2200,8 @@ provider openai =
                         |> span [ class "contents has-[:popover-open]:[&_[data-slot^=tooltip-]]:hidden!" ]
 
 
-toggle : Phosphor.Icon -> Phosphor.Icon -> String -> String -> Msg -> Bool -> Input handle -> Html Msg
-toggle on off name key pressed used input =
+toggle : Phosphor.Icon -> Phosphor.Icon -> String -> ( String, List String ) -> Msg -> Bool -> Input handle -> Html Msg
+toggle on off name keys_ pressed used input =
     let
         chosen =
             case input of
@@ -2196,7 +2214,7 @@ toggle on off name key pressed used input =
         label =
             Maybe.withDefault ("No " ++ name) (Maybe.map Tuple.second chosen)
     in
-    tip label (Just ( "⌥", [ key ] )) <|
+    tip label (Just keys_) <|
         button
             [ type_ "button"
             , class "flex h-6 items-center gap-1 rounded-sm px-1 tabular-nums outline-none hover:bg-muted"
@@ -2264,8 +2282,8 @@ tint wanted =
             "hover:text-foreground"
 
 
-share : Bool -> Stream handle -> Html Msg
-share used flow =
+share : String -> Bool -> Stream handle -> Html Msg
+share alt used flow =
     let
         label =
             case flow of
@@ -2275,7 +2293,7 @@ share used flow =
                 _ ->
                     "Share a tab"
     in
-    tip label (Just ( "⌥", [ "T" ] )) <|
+    tip label (Just ( alt, [ "S" ] )) <|
         button
             [ type_ "button"
             , class "flex h-6 items-center rounded-sm px-1 outline-none hover:bg-muted disabled:pointer-events-none disabled:opacity-50"
@@ -2287,101 +2305,169 @@ share used flow =
             [ Phosphor.browsers Phosphor.Regular |> Phosphor.withClass "size-4" |> Phosphor.toHtml [] ]
 
 
-editorKey : Escape -> Decode.Decoder { message : Msg, stopPropagation : Bool, preventDefault : Bool }
-editorKey held =
-    Decode.oneOf
-        [ Decode.map (\msg -> { message = msg, stopPropagation = True, preventDefault = True }) (Decode.oneOf [ cycle, hide, reset ])
-        , Decode.map (\( msg, prevent ) -> { message = msg, stopPropagation = False, preventDefault = prevent })
-            (if held == Free then
-                keydown
-
-             else
-                Decode.oneOf [ Decode.map (\_ -> ( KeyRepeated, True )) arrow, keydown ]
-            )
-        ]
+type Layer
+    = Plain
+    | Command
+    | Option
+    | Mixed
 
 
-{-| Cmd + Enter renders, Option + Enter on a comment asks Open AI, Tab and Shift + Tab indent, Cmd + D selects the next occurrence. A key that moves the caret leaves the other cursors. Any other key fails the decoder, so it is left alone.
--}
-keydown : Decode.Decoder ( Msg, Bool )
-keydown =
-    Decode.oneOf [ claimed, edited ]
+stroke : Model -> Decode.Decoder { message : Msg, stopPropagation : Bool, preventDefault : Bool }
+stroke model =
+    let
+        claim msg =
+            Decode.succeed { message = msg, stopPropagation = True, preventDefault = True }
 
+        watch msg =
+            Decode.succeed { message = msg, stopPropagation = True, preventDefault = False }
+    in
+    Decode.map8
+        (\meta ctrl alt shift repeat key code at ->
+            let
+                ( mod, other ) =
+                    case model.platform of
+                        Interop.Mac ->
+                            ( meta, ctrl )
 
-claimed : Decode.Decoder ( Msg, Bool )
-claimed =
-    Decode.map2 Tuple.pair
-        (Decode.field "altKey" Decode.bool)
-        (Decode.field "code" Decode.string)
-        |> Decode.andThen
-            (\pressed ->
-                case pressed of
-                    ( True, code ) ->
-                        if List.member code [ "KeyC", "KeyM", "KeyT" ] then
-                            Decode.succeed ( KeyRepeated, True )
+                        Interop.Other ->
+                            ( ctrl, meta )
+            in
+            { layer =
+                case ( mod, other, alt ) of
+                    ( False, False, False ) ->
+                        Plain
 
-                        else
-                            Decode.fail "not a shortcut"
+                    ( True, False, False ) ->
+                        Command
+
+                    ( False, False, True ) ->
+                        Option
 
                     _ ->
-                        Decode.fail "not a shortcut"
-            )
-
-
-edited : Decode.Decoder ( Msg, Bool )
-edited =
-    Decode.map2 Tuple.pair
+                        Mixed
+            , shift = shift
+            , repeat = repeat
+            , key = String.toLower key
+            , code = code
+            , at = at
+            }
+        )
         (Decode.field "metaKey" Decode.bool)
+        (Decode.field "ctrlKey" Decode.bool)
+        (Decode.field "altKey" Decode.bool)
+        (Decode.field "shiftKey" Decode.bool)
+        (Decode.field "repeat" Decode.bool)
         (Decode.field "key" Decode.string)
+        (Decode.field "code" Decode.string)
+        (Decode.field "timeStamp" Decode.float)
         |> Decode.andThen
-            (\pressed ->
-                case pressed of
-                    ( True, "Enter" ) ->
-                        Decode.succeed ( RenderPressed, True )
+            (\{ layer, shift, repeat, key, code, at } ->
+                let
+                    once msg =
+                        claim
+                            (if repeat then
+                                KeyRepeated
 
-                    ( False, "Enter" ) ->
-                        Decode.map3 (\alt content caret -> ( alt, AskPressed { prompt = Assist.comment caret content, code = content } ))
-                            (Decode.field "altKey" Decode.bool)
-                            (Decode.at [ "target", "value" ] Decode.string)
-                            (Decode.at [ "target", "selectionStart" ] Decode.int)
-                            |> Decode.andThen
-                                (\( alt, msg ) ->
-                                    if alt then
-                                        Decode.succeed ( msg, True )
+                             else
+                                msg
+                            )
 
-                                    else
-                                        Decode.fail "not option + enter"
-                                )
+                    name =
+                        if layer == Option then
+                            code
 
-                    ( False, "Tab" ) ->
-                        Decode.map4 (\back content start end -> ( TabPressed (Indent.tab back { value = content, start = start, end = end }), True ))
-                            (Decode.field "shiftKey" Decode.bool)
-                            (Decode.at [ "target", "value" ] Decode.string)
-                            (Decode.at [ "target", "selectionStart" ] Decode.int)
-                            (Decode.at [ "target", "selectionEnd" ] Decode.int)
+                        else
+                            key
+                in
+                case ( model.help, ( layer, shift, name ) ) of
+                    ( Summoned, ( Command, False, "k" ) ) ->
+                        once HelpDismissed
 
-                    ( True, "d" ) ->
-                        Decode.map3 (\content start end -> ( OccurrencePressed { value = content, start = start, end = end }, True ))
-                            (Decode.at [ "target", "value" ] Decode.string)
-                            (Decode.at [ "target", "selectionStart" ] Decode.int)
-                            (Decode.at [ "target", "selectionEnd" ] Decode.int)
+                    ( Summoned, _ ) ->
+                        Decode.fail "not a shortcut"
 
-                    ( True, "/" ) ->
-                        Decode.map3 (\content start end -> ( CommentPressed (Indent.comment { value = content, start = start, end = end }), True ))
-                            (Decode.at [ "target", "value" ] Decode.string)
-                            (Decode.at [ "target", "selectionStart" ] Decode.int)
-                            (Decode.at [ "target", "selectionEnd" ] Decode.int)
+                    ( Dismissed, ( Command, False, "k" ) ) ->
+                        once HelpPressed
 
-                    ( True, "a" ) ->
-                        Decode.succeed ( CaretMoved, False )
+                    ( Dismissed, ( Command, False, "enter" ) ) ->
+                        once RenderPressed
 
-                    ( _, key ) ->
-                        if List.member key [ "Escape", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown" ] then
-                            Decode.succeed ( CaretMoved, False )
+                    ( Dismissed, ( Command, True, "enter" ) ) ->
+                        editing |> Decode.andThen (\{ value, start } -> once (AskPressed { prompt = Assist.comment start value, code = value }))
+
+                    ( Dismissed, ( Command, _, "/" ) ) ->
+                        editing |> Decode.andThen (\selected -> once (CommentPressed (Indent.comment selected)))
+
+                    ( Dismissed, ( Command, False, "d" ) ) ->
+                        editing |> Decode.andThen (\selected -> claim (OccurrencePressed selected))
+
+                    ( Dismissed, ( Command, False, "e" ) ) ->
+                        once HidePressed
+
+                    ( Dismissed, ( Command, False, "a" ) ) ->
+                        watch CaretMoved
+
+                    ( Dismissed, ( Option, False, "KeyC" ) ) ->
+                        once (CamPressed Interop.Next)
+
+                    ( Dismissed, ( Option, True, "KeyC" ) ) ->
+                        once (CamPressed Interop.Previous)
+
+                    ( Dismissed, ( Option, False, "KeyM" ) ) ->
+                        once (MicPressed Interop.Next)
+
+                    ( Dismissed, ( Option, True, "KeyM" ) ) ->
+                        once (MicPressed Interop.Previous)
+
+                    ( Dismissed, ( Option, False, "KeyS" ) ) ->
+                        once SharePressed
+
+                    ( Dismissed, ( Option, False, "KeyT" ) ) ->
+                        once (Tapped at)
+
+                    ( Dismissed, ( Option, False, "Equal" ) ) ->
+                        claim (Nudged 1)
+
+                    ( Dismissed, ( Option, False, "Minus" ) ) ->
+                        claim (Nudged -1)
+
+                    ( Dismissed, ( Option, False, "KeyR" ) ) ->
+                        once RevertPressed
+
+                    ( Dismissed, ( Plain, _, "tab" ) ) ->
+                        case model.trap of
+                            Trapped ->
+                                editing |> Decode.andThen (\selected -> claim (TabPressed (Indent.tab shift selected)))
+
+                            Released ->
+                                Decode.fail "not a shortcut"
+
+                    ( Dismissed, ( Plain, False, "escape" ) ) ->
+                        case ( model.cursors, assist model.openai ) of
+                            ( Multiple _, _ ) ->
+                                watch CaretMoved
+
+                            ( Single, Asking _ ) ->
+                                watch CancelPressed
+
+                            _ ->
+                                editing |> Decode.andThen (\_ -> watch TrapReleased)
+
+                    _ ->
+                        if List.member key [ "arrowleft", "arrowright", "arrowup", "arrowdown", "home", "end", "pageup", "pagedown" ] then
+                            watch CaretMoved
 
                         else
                             Decode.fail "not a shortcut"
             )
+
+
+editing : Decode.Decoder { value : String, start : Int, end : Int }
+editing =
+    Decode.map3 (\content start end -> { value = content, start = start, end = end })
+        (Decode.at [ "target", "value" ] Decode.string)
+        (Decode.at [ "target", "selectionStart" ] Decode.int)
+        (Decode.at [ "target", "selectionEnd" ] Decode.int)
 
 
 head : Decode.Decoder Int
@@ -2445,150 +2531,6 @@ unwound =
 
                 else
                     Decode.fail "not an undo"
-            )
-
-
-cycle : Decode.Decoder Msg
-cycle =
-    Decode.map3 (\alt repeat code -> ( alt, repeat, code ))
-        (Decode.field "altKey" Decode.bool)
-        (Decode.field "repeat" Decode.bool)
-        (Decode.field "code" Decode.string)
-        |> Decode.andThen
-            (\pressed ->
-                case pressed of
-                    ( True, False, "KeyC" ) ->
-                        Decode.succeed CamPressed
-
-                    ( True, False, "KeyM" ) ->
-                        Decode.succeed MicPressed
-
-                    ( True, False, "KeyT" ) ->
-                        Decode.succeed SharePressed
-
-                    ( True, True, "KeyC" ) ->
-                        Decode.succeed KeyRepeated
-
-                    ( True, True, "KeyM" ) ->
-                        Decode.succeed KeyRepeated
-
-                    ( True, True, "KeyT" ) ->
-                        Decode.succeed KeyRepeated
-
-                    _ ->
-                        Decode.fail "not a shortcut"
-            )
-
-
-escape : Decode.Decoder Msg
-escape =
-    Decode.map3 (\repeat code at -> ( ( repeat, code ), at ))
-        (Decode.field "repeat" Decode.bool)
-        (Decode.field "code" Decode.string)
-        (Decode.field "timeStamp" Decode.float)
-        |> Decode.andThen
-            (\pressed ->
-                case pressed of
-                    ( ( False, "Escape" ), at ) ->
-                        Decode.succeed (EscapePressed at)
-
-                    _ ->
-                        Decode.fail "not a shortcut"
-            )
-
-
-released : Decode.Decoder Msg
-released =
-    Decode.field "code" Decode.string
-        |> Decode.andThen
-            (\code ->
-                if code == "Escape" then
-                    Decode.succeed EscapeReleased
-
-                else
-                    Decode.fail "not escape"
-            )
-
-
-arrow : Decode.Decoder Int
-arrow =
-    Decode.field "code" Decode.string
-        |> Decode.andThen
-            (\code ->
-                case code of
-                    "ArrowUp" ->
-                        Decode.succeed 1
-
-                    "ArrowDown" ->
-                        Decode.succeed -1
-
-                    _ ->
-                        Decode.fail "not an arrow"
-            )
-
-
-hide : Decode.Decoder Msg
-hide =
-    Decode.map3 (\meta repeat code -> ( meta, repeat, code ))
-        (Decode.field "metaKey" Decode.bool)
-        (Decode.field "repeat" Decode.bool)
-        (Decode.field "code" Decode.string)
-        |> Decode.andThen
-            (\pressed ->
-                case pressed of
-                    ( True, False, "KeyE" ) ->
-                        Decode.succeed HidePressed
-
-                    ( True, True, "KeyE" ) ->
-                        Decode.succeed KeyRepeated
-
-                    _ ->
-                        Decode.fail "not a shortcut"
-            )
-
-
-reset : Decode.Decoder Msg
-reset =
-    Decode.map5 (\alt meta shift repeat code -> ( ( alt, meta, code ), repeat, shift ))
-        (Decode.field "altKey" Decode.bool)
-        (Decode.field "metaKey" Decode.bool)
-        (Decode.field "shiftKey" Decode.bool)
-        (Decode.field "repeat" Decode.bool)
-        (Decode.field "code" Decode.string)
-        |> Decode.andThen
-            (\pressed ->
-                case pressed of
-                    ( ( True, False, "KeyR" ), True, _ ) ->
-                        Decode.succeed KeyRepeated
-
-                    ( ( True, False, "KeyR" ), False, True ) ->
-                        Decode.succeed ResetPressed
-
-                    ( ( True, False, "KeyR" ), False, False ) ->
-                        Decode.succeed RevertPressed
-
-                    _ ->
-                        Decode.fail "not a shortcut"
-            )
-
-
-summon : Decode.Decoder Msg
-summon =
-    Decode.map3 (\meta repeat code -> ( meta, repeat, code ))
-        (Decode.field "metaKey" Decode.bool)
-        (Decode.field "repeat" Decode.bool)
-        (Decode.field "code" Decode.string)
-        |> Decode.andThen
-            (\pressed ->
-                case pressed of
-                    ( True, False, "KeyK" ) ->
-                        Decode.succeed HelpPressed
-
-                    ( True, True, "KeyK" ) ->
-                        Decode.succeed KeyRepeated
-
-                    _ ->
-                        Decode.fail "not a shortcut"
             )
 
 

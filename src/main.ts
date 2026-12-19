@@ -468,6 +468,16 @@ subscribe(async (msg) => {
         return send({ tag: "ReplaceTextErr", error: "No text field." });
       }
 
+      const closing = document.querySelector(
+        "elmcn-dialog:not([open]) dialog:modal",
+      );
+
+      if (closing) {
+        await new Promise((resolve) =>
+          closing.addEventListener("close", resolve, { once: true }),
+        );
+      }
+
       field.focus();
       field.setSelectionRange(from, to);
       field.dataset.replacing = "";

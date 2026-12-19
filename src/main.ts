@@ -482,8 +482,27 @@ subscribe(async (msg) => {
       field.setSelectionRange(from, to);
       field.dataset.replacing = "";
 
+      const wanted = field.value.slice(0, from) + text + field.value.slice(to);
+
+      // PERF: insertText takes a millisecond a line, insertHTML takes them all at once.
+      if (
+        text.includes("\n") &&
+        document.execCommand(
+          "insertHTML",
+          false,
+          text
+            .replaceAll("&", "&amp;")
+            .replaceAll("<", "&lt;")
+            .replaceAll(">", "&gt;"),
+        ) &&
+        field.value !== wanted
+      ) {
+        document.execCommand("undo");
+        field.setSelectionRange(from, to);
+      }
+
       const refused =
-        from !== to || text
+        field.value !== wanted
           ? !document.execCommand(text ? "insertText" : "delete", false, text)
           : false;
 

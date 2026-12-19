@@ -1774,7 +1774,7 @@ view model =
                    )
             )
             []
-        , div [ id "scroller", class "relative flex-1 overflow-auto bg-black/40", classList [ ( "invisible", model.editor == Covered ) ] ]
+        , div [ id "scroller", class "relative flex-1 overflow-auto bg-black/90", classList [ ( "invisible", model.editor == Covered ) ] ]
             [ div [ class "grid min-h-full grid-cols-1 text-sm break-words" ]
                 [ Html.Lazy.lazy3 gutter (faulty model.gpu) model.good model.code
                 , Html.Lazy.lazy2 carets model.code model.cursors
@@ -2016,7 +2016,7 @@ gutter faults good code =
 
                       else
                         text ""
-                    , span [ class "absolute top-0 left-0 w-12 text-right text-[#565f89] [paint-order:stroke_fill] [-webkit-text-stroke:3px_black]" ] [ text (String.fromInt (index + 1)) ]
+                    , span [ class "absolute top-0 left-0 w-12 text-right text-[#565f89]" ] [ text (String.fromInt (index + 1)) ]
                     , text line
                     ]
             )
@@ -2089,7 +2089,7 @@ carets code cursors =
 
 highlight : String -> Html msg
 highlight code =
-    pre [ class "col-start-1 row-start-1 py-4 pr-4 pl-16 text-[#a9b1d6] whitespace-pre-wrap [paint-order:stroke_fill] [-webkit-text-stroke:3px_black]", attribute "aria-hidden" "true" ]
+    pre [ class "col-start-1 row-start-1 py-4 pr-4 pl-16 text-[#a9b1d6] whitespace-pre-wrap", attribute "aria-hidden" "true" ]
         (List.map
             (\( kind, part ) ->
                 case kind of

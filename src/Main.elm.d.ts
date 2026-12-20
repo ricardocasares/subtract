@@ -17,6 +17,8 @@ export interface ElmApp {
 }
 
 export type FromElm =
+  | { data: { peer: JsonValue }; tag: "ReleaseRemoteCam" }
+  | { data: { peer: JsonValue }; tag: "AcquireRemoteCam" }
   | { data: { peer: JsonValue }; tag: "ReleaseRemote" }
   | { data: { peer: JsonValue; text: string }; tag: "SendRemote" }
   | { data: { code: string; role: "Guest" | "Host" }; tag: "AcquireRemote" }
@@ -49,6 +51,7 @@ export type FromElm =
         bands: { audio: JsonValue; offset: number }[];
         cams: { binding: number; cam: JsonValue }[];
         gpu: JsonValue;
+        peers: { binding: number; peer: JsonValue }[];
         pipeline: JsonValue;
         samplers: number[];
         tabs: { binding: number; tab: JsonValue }[];
@@ -110,7 +113,9 @@ export type ToElm =
   | { code: string; peer: JsonValue; tag: "AcquireRemoteOk" }
   | { code: string; error: string; tag: "AcquireRemoteErr" }
   | { tag: "RemoteReceived"; text: string }
-  | { tag: "RemoteLost" };
+  | { tag: "RemoteLost" }
+  | { tag: "AcquireRemoteCamOk" }
+  | { error: string; tag: "AcquireRemoteCamErr" };
 
 export type Flags = { platform: "Mac" | "Other"; route: "Studio" | "Remote" };
 

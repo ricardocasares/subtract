@@ -107,8 +107,13 @@ type Page
 type Link
     = Unlinked
     | Hosting String
-    | Linked Interop.Peer
+    | Linked Interop.Peer Feed
     | Unlinkable String
+
+
+type Feed
+    = Blank
+    | Filmed
 
 
 type Trap
@@ -709,7 +714,7 @@ settle model =
     ( { model | cam = cam, mic = mic, tab = tab }, Cmd.batch [ camCmd camAction, micCmd micAction, tabCmd ] )
 
 
-usage : Gpu -> { cam : Bool, mic : Bool, tab : Bool, sound : Bool }
+usage : Gpu -> { cam : Bool, mic : Bool, tab : Bool, sound : Bool, remote : Bool }
 usage gpu =
     case gpu of
         Acquired { rendered } ->
@@ -723,13 +728,14 @@ usage gpu =
                     , mic = List.any (\{ source } -> source == Uniform.MicVolume || source == Uniform.MicBands) uniforms
                     , tab = sound || List.any (\{ resource } -> resource == Uniform.TabFrame) bindings
                     , sound = sound
+                    , remote = List.any (\{ resource } -> resource == Uniform.RemoteFrame) bindings
                     }
 
                 Nothing ->
-                    { cam = False, mic = False, tab = False, sound = False }
+                    { cam = False, mic = False, tab = False, sound = False, remote = False }
 
         _ ->
-            { cam = False, mic = False, tab = False, sound = False }
+            { cam = False, mic = False, tab = False, sound = False, remote = False }
 
 
 camCmd : Action Interop.Cam -> Cmd Msg
@@ -776,6 +782,9 @@ compile gpu code =
                         Uniform.TabFrame ->
                             { found | cams = binding :: found.cams }
 
+                        Uniform.RemoteFrame ->
+                            { found | cams = binding :: found.cams }
+
                         Uniform.Sampler ->
                             { found | samplers = binding :: found.samplers }
                 )
@@ -790,7 +799,7 @@ render code pipeline =
     { code = code, pipeline = pipeline, uniforms = Uniform.parse code, bindings = Uniform.bindings code }
 
 
-bind : Model -> List Uniform.Binding -> Maybe { cams : List { binding : Int, cam : Interop.Cam }, tabs : List { binding : Int, tab : Interop.Tab }, samplers : List Int }
+bind : Model -> List Uniform.Binding -> Maybe { cams : List { binding : Int, cam : Interop.Cam }, tabs : List { binding : Int, tab : Interop.Tab }, peers : List { binding : Int, peer : Interop.Peer }, samplers : List Int }
 bind model =
     List.foldr
         (\{ binding, resource } ->
@@ -803,11 +812,19 @@ bind model =
                         Uniform.TabFrame ->
                             Maybe.map (\tab -> { bound | tabs = { binding = binding, tab = tab.handle } :: bound.tabs }) (open model.tab)
 
+                        Uniform.RemoteFrame ->
+                            case model.link of
+                                Linked peer Filmed ->
+                                    Just { bound | peers = { binding = binding, peer = peer } :: bound.peers }
+
+                                _ ->
+                                    Nothing
+
                         Uniform.Sampler ->
                             Just { bound | samplers = binding :: bound.samplers }
                 )
         )
-        (Just { cams = [], tabs = [], samplers = [] })
+        (Just { cams = [], tabs = [], peers = [], samplers = [] })
 
 
 
@@ -888,7 +905,7 @@ update msg model =
                     react msg model
             in
             case moved.link of
-                Linked peer ->
+                Linked peer _ ->
                     if moved.tap.bpm /= model.tap.bpm || moved.switches /= model.switches then
                         ( moved, Cmd.batch [ cmd, mirror peer moved ] )
 
@@ -1266,6 +1283,7 @@ react msg model =
                                     , bands = audio Uniform.MicBands (open (stream model.mic)) uniforms ++ audio Uniform.TabBands shared uniforms
                                     , cams = bound.cams
                                     , tabs = bound.tabs
+                                    , peers = bound.peers
                                     , samplers = bound.samplers
                                     }
                                 )
@@ -1693,7 +1711,7 @@ react msg model =
 
         RemotePressed ->
             case model.link of
-                Linked peer ->
+                Linked peer _ ->
                     ( { model | link = Unlinked }, InteropPorts.fromElm (Interop.ReleaseRemote { peer = peer }) )
 
                 Hosting _ ->
@@ -1716,7 +1734,7 @@ react msg model =
             case model.link of
                 Hosting hosted ->
                     if hosted == code then
-                        ( { model | link = Linked peer }, mirror peer model )
+                        ( { model | link = Linked peer Blank }, mirror peer model )
 
                     else
                         ( model, InteropPorts.fromElm (Interop.ReleaseRemote { peer = peer }) )
@@ -1738,27 +1756,39 @@ react msg model =
 
         GotInterop (Ok (Interop.RemoteReceived { text })) ->
             case ( model.link, Remote.decode text ) of
-                ( Linked _, Just (Remote.Tap at) ) ->
+                ( Linked _ _, Just (Remote.Tap at) ) ->
                     react (Tapped at) model
 
-                ( Linked _, Just (Remote.Flip number) ) ->
+                ( Linked _ _, Just (Remote.Flip number) ) ->
                     react (Switched number) model
 
-                ( Linked _, Just Remote.Invert ) ->
+                ( Linked _ _, Just Remote.Invert ) ->
                     react Inverted model
 
-                ( Linked _, Just (Remote.Press pad touch) ) ->
+                ( Linked _ _, Just (Remote.Press pad touch) ) ->
                     ( { model | pads = Dict.insert pad touch model.pads }, Cmd.none )
 
-                ( Linked _, Just (Remote.Slide slider value) ) ->
+                ( Linked _ _, Just (Remote.Slide slider value) ) ->
                     ( { model | sliders = Dict.insert slider value model.sliders }, Cmd.none )
+
+                ( Linked peer _, Just Remote.CameraOn ) ->
+                    ( { model | link = Linked peer Filmed }, Cmd.none )
+
+                ( Linked peer _, Just Remote.CameraOff ) ->
+                    ( { model | link = Linked peer Blank }, Cmd.none )
 
                 _ ->
                     ( model, Cmd.none )
 
+        GotInterop (Ok Interop.AcquireRemoteCamOk) ->
+            ( model, Cmd.none )
+
+        GotInterop (Ok (Interop.AcquireRemoteCamErr _)) ->
+            ( model, Cmd.none )
+
         GotInterop (Ok Interop.RemoteLost) ->
             case model.link of
-                Linked peer ->
+                Linked peer _ ->
                     ( { model | link = Unlinked }, InteropPorts.fromElm (Interop.ReleaseRemote { peer = peer }) )
 
                 _ ->
@@ -2710,7 +2740,7 @@ pairing link =
                 Hosting hosted ->
                     { label = "Open /remote on your phone and enter " ++ hosted, wanted = Missing, code = hosted }
 
-                Linked _ ->
+                Linked _ _ ->
                     { label = "Unpair the phone remote", wanted = Live, code = "" }
 
                 Unlinkable error ->
@@ -3051,12 +3081,28 @@ health model =
                                 used =
                                     usage model.gpu
                             in
-                            case List.filterMap identity [ pending "Pick a camera" "Opening the camera…" (need used.cam (stream model.cam)), pending "Pick a microphone" "Opening the microphone…" (need used.mic (stream model.mic)), pending "Share a tab" "Waiting for a tab…" (need used.tab model.tab), silent used.sound model.tab ] of
+                            case List.filterMap identity [ pending "Pick a camera" "Opening the camera…" (need used.cam (stream model.cam)), pending "Pick a microphone" "Opening the microphone…" (need used.mic (stream model.mic)), pending "Share a tab" "Waiting for a tab…" (need used.tab model.tab), silent used.sound model.tab, unfilmed used.remote model.link ] of
                                 [] ->
                                     Ready
 
                                 hints ->
                                     Busy (String.join " · " hints)
+
+
+unfilmed : Bool -> Link -> Maybe String
+unfilmed used link =
+    case ( used, link ) of
+        ( False, _ ) ->
+            Nothing
+
+        ( True, Linked _ Filmed ) ->
+            Nothing
+
+        ( True, Linked _ Blank ) ->
+            Just "Start the camera on the phone remote"
+
+        ( True, _ ) ->
+            Just "Pair a phone remote"
 
 
 silent : Bool -> Stream { handle : Interop.Tab, audio : Interop.Sound } -> Maybe String

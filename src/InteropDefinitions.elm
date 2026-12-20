@@ -58,7 +58,7 @@ sound (TabHandle value) =
 type FromElm
     = AcquireGpu { canvas : String }
     | CompileShader { gpu : Gpu, code : String, cams : List Int, samplers : List Int }
-    | Draw { gpu : Gpu, pipeline : Pipeline, uniforms : List { offset : Int, scalar : Uniform.Scalar, values : List Float }, cams : List { binding : Int, cam : Cam }, tabs : List { binding : Int, tab : Tab }, samplers : List Int, volumes : List { offset : Int, audio : Mic }, bands : List { offset : Int, audio : Mic } }
+    | Draw { gpu : Gpu, pipeline : Pipeline, uniforms : List { offset : Int, scalar : Uniform.Scalar, values : List Float }, cams : List { binding : Int, cam : Cam }, tabs : List { binding : Int, tab : Tab }, peers : List { binding : Int, peer : Peer }, samplers : List Int, volumes : List { offset : Int, audio : Mic }, bands : List { offset : Int, audio : Mic } }
     | ListDevices { kind : Kind, order : Order }
     | AcquireCam { device : String }
     | ReleaseCam { cam : Cam }
@@ -73,6 +73,8 @@ type FromElm
     | AcquireRemote { code : String, role : Role }
     | SendRemote { peer : Peer, text : String }
     | ReleaseRemote { peer : Peer }
+    | AcquireRemoteCam { peer : Peer }
+    | ReleaseRemoteCam { peer : Peer }
 
 
 type Role
@@ -119,6 +121,8 @@ type ToElm
     | AcquireRemoteErr { code : String, error : String }
     | RemoteReceived { text : String }
     | RemoteLost
+    | AcquireRemoteCamOk
+    | AcquireRemoteCamErr { error : String }
 
 
 type alias Flags =
@@ -143,7 +147,7 @@ type Order
 fromElm : Encoder FromElm
 fromElm =
     TsEncode.union
-        (\acquireGpu compileShader draw listDevices acquireCam releaseCam acquireMic releaseMic acquireTab releaseTab readLocalStorage writeLocalStorage copy replaceText acquireRemote sendRemote releaseRemote value ->
+        (\acquireGpu compileShader draw listDevices acquireCam releaseCam acquireMic releaseMic acquireTab releaseTab readLocalStorage writeLocalStorage copy replaceText acquireRemote sendRemote releaseRemote acquireRemoteCam releaseRemoteCam value ->
             case value of
                 AcquireGpu data ->
                     acquireGpu data
@@ -195,6 +199,12 @@ fromElm =
 
                 ReleaseRemote data ->
                     releaseRemote data
+
+                AcquireRemoteCam data ->
+                    acquireRemoteCam data
+
+                ReleaseRemoteCam data ->
+                    releaseRemoteCam data
         )
         |> TsEncode.variantTagged "AcquireGpu"
             (TsEncode.object
@@ -238,6 +248,15 @@ fromElm =
                         (TsEncode.object
                             [ TsEncode.required "binding" .binding TsEncode.int
                             , TsEncode.required "tab" .tab tabHandle
+                            ]
+                        )
+                    )
+                , TsEncode.required "peers"
+                    .peers
+                    (TsEncode.list
+                        (TsEncode.object
+                            [ TsEncode.required "binding" .binding TsEncode.int
+                            , TsEncode.required "peer" .peer peerHandle
                             ]
                         )
                     )
@@ -363,6 +382,16 @@ fromElm =
                 [ TsEncode.required "peer" .peer peerHandle
                 ]
             )
+        |> TsEncode.variantTagged "AcquireRemoteCam"
+            (TsEncode.object
+                [ TsEncode.required "peer" .peer peerHandle
+                ]
+            )
+        |> TsEncode.variantTagged "ReleaseRemoteCam"
+            (TsEncode.object
+                [ TsEncode.required "peer" .peer peerHandle
+                ]
+            )
         |> TsEncode.buildUnion
 
 
@@ -470,6 +499,8 @@ toElm =
         , ( "AcquireRemoteErr", TsDecode.map2 (\code error -> AcquireRemoteErr { code = code, error = error }) (TsDecode.field "code" TsDecode.string) (TsDecode.field "error" TsDecode.string) )
         , ( "RemoteReceived", TsDecode.map (\text -> RemoteReceived { text = text }) (TsDecode.field "text" TsDecode.string) )
         , ( "RemoteLost", TsDecode.succeed RemoteLost )
+        , ( "AcquireRemoteCamOk", TsDecode.succeed AcquireRemoteCamOk )
+        , ( "AcquireRemoteCamErr", TsDecode.map (\error -> AcquireRemoteCamErr { error = error }) (TsDecode.field "error" TsDecode.string) )
         ]
 
 

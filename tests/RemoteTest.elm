@@ -17,6 +17,8 @@ suite =
                         , Remote.Invert
                         , Remote.Press 2 { x = 0.25, y = 0.75, held = True }
                         , Remote.Slide 4 0.5
+                        , Remote.CameraOn
+                        , Remote.CameraOff
                         ]
                 in
                 List.map (Remote.encode >> Remote.decode) signals

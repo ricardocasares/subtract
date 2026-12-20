@@ -1,14 +1,15 @@
-module Remote exposing (Echo, Link, Model, Msg(..), Signal(..), Touch, decode, echo, encode, init, update, view)
+module Remote exposing (Camera, Echo, Link, Model, Msg(..), Signal(..), Touch, decode, echo, encode, init, update, view)
 
 import Dict exposing (Dict)
 import Html exposing (Html, button, div, p, span, text)
-import Html.Attributes exposing (attribute, class, classList, style, type_)
+import Html.Attributes exposing (attribute, class, classList, disabled, style, type_)
 import Html.Events exposing (on)
 import Html.Keyed
 import InteropDefinitions as Interop
 import InteropPorts
 import Json.Decode as Decode
 import Json.Encode as Encode
+import Phosphor
 import Set exposing (Set)
 
 
@@ -22,6 +23,8 @@ type Signal
     | Invert
     | Press Int Touch
     | Slide Int Float
+    | CameraOn
+    | CameraOff
 
 
 type alias Touch =
@@ -51,6 +54,12 @@ encode signal =
 
                 Slide slider value ->
                     [ ( "tag", Encode.string "Slide" ), ( "slider", Encode.int slider ), ( "value", Encode.float value ) ]
+
+                CameraOn ->
+                    [ ( "tag", Encode.string "CameraOn" ) ]
+
+                CameraOff ->
+                    [ ( "tag", Encode.string "CameraOff" ) ]
             )
         )
 
@@ -78,6 +87,12 @@ decode =
 
                         "Slide" ->
                             Decode.map2 Slide (Decode.field "slider" Decode.int) (Decode.field "value" Decode.float)
+
+                        "CameraOn" ->
+                            Decode.succeed CameraOn
+
+                        "CameraOff" ->
+                            Decode.succeed CameraOff
 
                         _ ->
                             Decode.fail "not a signal"
@@ -107,6 +122,7 @@ heard =
 
 type alias Model =
     { link : Link
+    , camera : Camera
     , echo : Echo
     , taps : Int
     , fingers : Dict Int Int
@@ -121,9 +137,17 @@ type Link
     | Linked Interop.Peer
 
 
+type Camera
+    = Resting
+    | Starting
+    | Rolling
+    | Jammed String
+
+
 init : Model
 init =
     { link = Dialing { digits = "", error = Nothing }
+    , camera = Resting
     , echo = { bpm = 128, switches = Set.empty }
     , taps = 0
     , fingers = Dict.empty
@@ -142,6 +166,7 @@ type Msg
     | PadTouched { pointer : Int, x : Float, y : Float }
     | PadReleased Int
     | SliderMoved Int Float
+    | CameraPressed
     | GotInterop Interop.ToElm
 
 
@@ -226,6 +251,38 @@ update msg model =
         SliderMoved number value ->
             ( { model | sliders = Dict.insert number value model.sliders }, send model.link (Slide number value) )
 
+        CameraPressed ->
+            case ( model.link, model.camera ) of
+                ( Linked _, Starting ) ->
+                    ( model, Cmd.none )
+
+                ( Linked peer, Rolling ) ->
+                    ( { model | camera = Resting }
+                    , Cmd.batch [ InteropPorts.fromElm (Interop.ReleaseRemoteCam { peer = peer }), send model.link CameraOff ]
+                    )
+
+                ( Linked peer, _ ) ->
+                    ( { model | camera = Starting }, InteropPorts.fromElm (Interop.AcquireRemoteCam { peer = peer }) )
+
+                _ ->
+                    ( model, Cmd.none )
+
+        GotInterop Interop.AcquireRemoteCamOk ->
+            case model.camera of
+                Starting ->
+                    ( { model | camera = Rolling }, send model.link CameraOn )
+
+                _ ->
+                    ( model, Cmd.none )
+
+        GotInterop (Interop.AcquireRemoteCamErr { error }) ->
+            case model.camera of
+                Starting ->
+                    ( { model | camera = Jammed error }, Cmd.none )
+
+                _ ->
+                    ( model, Cmd.none )
+
         GotInterop (Interop.AcquireRemoteOk { peer }) ->
             case model.link of
                 Joining ->
@@ -250,7 +307,7 @@ update msg model =
         GotInterop Interop.RemoteLost ->
             case model.link of
                 Linked peer ->
-                    ( { model | link = Dialing { digits = "", error = Just "The connection was lost." } }
+                    ( { model | link = Dialing { digits = "", error = Just "The connection was lost." }, camera = Resting }
                     , InteropPorts.fromElm (Interop.ReleaseRemote { peer = peer })
                     )
 
@@ -298,10 +355,10 @@ legend =
     "text-[9px] font-medium tracking-[0.22em] text-white/35 uppercase"
 
 
-head : Model -> Html msg
+head : Model -> Html Msg
 head model =
-    div [ class "flex h-10 items-center justify-between gap-3 pl-1 [grid-area:head]" ]
-        [ div [ class "flex items-center gap-2" ]
+    div [ class "flex h-10 items-center gap-2 pl-1 [grid-area:head]" ]
+        [ div [ class "flex min-w-0 flex-1 items-center gap-2" ]
             [ span
                 [ class "size-1.5 rounded-full"
                 , class
@@ -317,9 +374,10 @@ head model =
                     )
                 ]
                 []
-            , span [ class "text-[11px] font-semibold tracking-[0.22em] text-white/80 uppercase" ] [ text "Subtract" ]
+            , span [ class "truncate text-[11px] font-semibold tracking-[0.22em] text-white/80 uppercase" ] [ text "Subtract" ]
             , span [ class legend, class "landscape:hidden" ] [ text "Remote" ]
             ]
+        , lens model
         , div
             [ class "flex h-9 min-w-24 items-center justify-end gap-2 rounded-md border border-white/10 bg-black px-3 font-mono shadow-[inset_0_1px_6px_rgb(0_0_0/0.9)]"
             , attribute "role" "status"
@@ -347,6 +405,45 @@ head model =
         ]
 
 
+lens : Model -> Html Msg
+lens model =
+    let
+        label =
+            case model.camera of
+                Rolling ->
+                    "Stop the camera"
+
+                _ ->
+                    "Start the camera"
+    in
+    button
+        [ type_ "button"
+        , class "flex size-9 shrink-0 items-center justify-center rounded-md border outline-none transition-[background-color,box-shadow,color] duration-150 disabled:opacity-40"
+        , class
+            (case model.camera of
+                Rolling ->
+                    "border-[#ffbd96] bg-[#ff9e64] text-black shadow-[0_0_18px_rgb(255_158_100/0.45),inset_0_1px_0_rgb(255_255_255/0.45)]"
+
+                Starting ->
+                    "animate-pulse border-black bg-linear-to-b from-[#29292b] to-[#1b1b1c] text-[#ff9e64]"
+
+                _ ->
+                    "border-black bg-linear-to-b from-[#29292b] to-[#1b1b1c] text-white/55 shadow-[inset_0_1px_0_rgb(255_255_255/0.08),0_2px_4px_rgb(0_0_0/0.6)]"
+            )
+        , attribute "aria-label" label
+        , disabled
+            (case model.link of
+                Linked _ ->
+                    False
+
+                _ ->
+                    True
+            )
+        , on "pointerdown" (Decode.succeed CameraPressed)
+        ]
+        [ Phosphor.videoCamera Phosphor.Regular |> Phosphor.withClass "size-4" |> Phosphor.toHtml [] ]
+
+
 surface : Model -> Html Msg
 surface model =
     div
@@ -372,7 +469,12 @@ surface model =
                         text ""
 
                     Linked _ ->
-                        text ""
+                        case model.camera of
+                            Jammed error ->
+                                p [ class "absolute inset-x-0 bottom-3 px-6 text-center text-xs text-[#ff9e64]/80" ] [ text ("Camera: " ++ error) ]
+
+                            _ ->
+                                text ""
                )
             :: List.concatMap finger (Dict.toList model.pads)
         )

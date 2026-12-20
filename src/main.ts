@@ -22,6 +22,7 @@ type Tab = Mic & {
 type Peer = {
   connection: RTCPeerConnection;
   channel: RTCDataChannel;
+  video: HTMLVideoElement;
 };
 
 //-- INIT
@@ -159,6 +160,14 @@ subscribe(async (msg) => {
       const pipeline = msg.data.pipeline as unknown as GPURenderPipeline;
       const data = new DataView(new ArrayBuffer(buffer.size));
 
+      if (
+        msg.data.peers.some(
+          ({ peer }) => (peer as unknown as Peer).video.readyState < 2,
+        )
+      ) {
+        return;
+      }
+
       for (const { offset, scalar, values } of msg.data.uniforms) {
         values.forEach((value, index) => {
           switch (scalar) {
@@ -237,6 +246,12 @@ subscribe(async (msg) => {
               binding,
               resource: device.importExternalTexture({
                 source: (tab as unknown as Tab).video,
+              }),
+            })),
+            ...msg.data.peers.map(({ binding, peer }) => ({
+              binding,
+              resource: device.importExternalTexture({
+                source: (peer as unknown as Peer).video,
               }),
             })),
             ...msg.data.samplers.map((binding) => ({
@@ -514,6 +529,10 @@ subscribe(async (msg) => {
     case "AcquireRemote": {
       const { code, role } = msg.data;
       const connection = new RTCPeerConnection();
+      const video = document.createElement("video");
+
+      video.muted = true;
+      video.playsInline = true;
 
       try {
         const opening = new Promise<RTCDataChannel>((resolve, reject) => {
@@ -522,8 +541,16 @@ subscribe(async (msg) => {
               ? resolve(channel)
               : (channel.onopen = () => resolve(channel));
 
-          if (role === "Host") wire(connection.createDataChannel("remote"));
-          else connection.ondatachannel = ({ channel }) => wire(channel);
+          if (role === "Host") {
+            wire(connection.createDataChannel("remote"));
+            connection.addTransceiver("video", { direction: "recvonly" });
+            connection.ontrack = ({ track }) => {
+              video.srcObject = new MediaStream([track]);
+              video.play().catch(() => {});
+            };
+          } else {
+            connection.ondatachannel = ({ channel }) => wire(channel);
+          }
 
           connection.onconnectionstatechange = () =>
             connection.connectionState === "failed" &&
@@ -545,6 +572,10 @@ subscribe(async (msg) => {
             type: "offer",
             sdp: await offered.text(),
           });
+
+          connection
+            .getTransceivers()
+            .forEach((transceiver) => (transceiver.direction = "sendonly"));
         }
 
         await connection.setLocalDescription();
@@ -589,7 +620,7 @@ subscribe(async (msg) => {
         return send({
           tag: "AcquireRemoteOk",
           code,
-          peer: { connection, channel } as unknown as JsonValue,
+          peer: { connection, channel, video } as unknown as JsonValue,
         });
       } catch (error) {
         connection.close();
@@ -610,8 +641,43 @@ subscribe(async (msg) => {
       const { connection, channel } = msg.data.peer as unknown as Peer;
 
       channel.onclose = null;
+      connection.getSenders().forEach(({ track }) => track?.stop());
 
       return connection.close();
+    }
+
+    case "AcquireRemoteCam": {
+      const { connection } = msg.data.peer as unknown as Peer;
+
+      try {
+        if (!navigator.mediaDevices) throw "The camera needs HTTPS.";
+
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: "environment" },
+        });
+
+        try {
+          await connection.getSenders()[0].replaceTrack(stream.getTracks()[0]);
+        } catch (error) {
+          stream.getTracks().forEach((track) => track.stop());
+
+          throw error;
+        }
+
+        return send({ tag: "AcquireRemoteCamOk" });
+      } catch (error) {
+        return send({ tag: "AcquireRemoteCamErr", error: String(error) });
+      }
+    }
+
+    case "ReleaseRemoteCam": {
+      const [sender] = (
+        msg.data.peer as unknown as Peer
+      ).connection.getSenders();
+
+      sender.track?.stop();
+
+      return void sender.replaceTrack(null).catch(() => {});
     }
   }
 });

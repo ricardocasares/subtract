@@ -39,6 +39,7 @@ type alias Binding =
 type Resource
     = CamFrame
     | TabFrame
+    | RemoteFrame
     | Sampler
 
 
@@ -73,6 +74,9 @@ resource word =
 
     else if word == "@tab.frame" then
         Just TabFrame
+
+    else if word == "@remote.frame" then
+        Just RemoteFrame
 
     else
         Nothing

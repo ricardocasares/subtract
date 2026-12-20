@@ -182,6 +182,7 @@ How the playground runs the shader:
 - Another binding is filled when a line comment after its declaration, on its line, has one of these words. All are for the fragment stage only.
   - @cam.frame: a texture_external with the camera's picture, sampled with textureSampleBaseClampToEdge.
   - @tab.frame: a texture_external with the shared tab's picture, sampled the same way.
+  - @remote.frame: a texture_external with the picture of the camera of the user's phone remote, sampled the same way.
   - @sampler: a sampler that filters linearly.
 - Nothing else is bound: no other textures, buffers or uniforms exist.
 

@@ -76,12 +76,14 @@ suite =
 @group(0) @binding(2) var bilinear: sampler;       // @sampler
 @group(0) @binding(4) var other: sampler;
 @group(0) @binding(5) var screen: texture_external; // @tab.frame
+@group(0) @binding(7) var phone: texture_external; // @remote.frame
 """
                     |> Expect.equal
                         [ { binding = 1, resource = Uniform.CamFrame }
                         , { binding = 3, resource = Uniform.CamFrame }
                         , { binding = 2, resource = Uniform.Sampler }
                         , { binding = 5, resource = Uniform.TabFrame }
+                        , { binding = 7, resource = Uniform.RemoteFrame }
                         ]
         , test "annotations outside a struct are ignored" <|
             \_ ->

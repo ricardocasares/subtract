@@ -573,6 +573,38 @@ suite =
                     |> interop [ ( "tag", Encode.string "RemoteLost" ) ]
                     |> signalled (Remote.Flip 3)
                     |> ProgramTest.expectModel (\model -> Expect.equal Set.empty model.switches)
+        , test "a shader with the remote's camera asks for it until the remote films" <|
+            \_ ->
+                let
+                    filmed =
+                        "@group(0) @binding(1) var phone: texture_external; // @remote.frame"
+
+                    hint label =
+                        ProgramTest.ensureViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" label) ]
+                in
+                start
+                    |> stored "editor.draft" filmed
+                    |> stored "editor.good" filmed
+                    |> interop [ ( "tag", Encode.string "AcquireGpuOk" ), ( "gpu", Encode.null ) ]
+                    |> interop [ ( "tag", Encode.string "CompileShaderOk" ), ( "code", Encode.string filmed ), ( "pipeline", Encode.null ) ]
+                    |> hint "Pair a phone remote"
+                    |> ProgramTest.update (Main.Dialed (Time.millisToPosix 81234))
+                    |> interop [ ( "tag", Encode.string "AcquireRemoteOk" ), ( "code", Encode.string "1234" ), ( "peer", Encode.null ) ]
+                    |> hint "Start the camera on the phone remote"
+                    |> signalled Remote.CameraOn
+                    |> hint "Shader running"
+                    |> signalled Remote.CameraOff
+                    |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Start the camera on the phone remote") ]
+        , test "the remote's camera button films once the phone allows it" <|
+            \_ ->
+                List.foldl keyed phone [ "Digit 1", "Digit 2", "Digit 3", "Digit 4" ]
+                    |> interop [ ( "tag", Encode.string "AcquireRemoteOk" ), ( "code", Encode.string "1234" ), ( "peer", Encode.null ) ]
+                    |> keyed "Start the camera"
+                    |> interop [ ( "tag", Encode.string "AcquireRemoteCamErr" ), ( "error", Encode.string "The camera needs HTTPS." ) ]
+                    |> ProgramTest.ensureViewHas [ Selector.text "Camera: The camera needs HTTPS." ]
+                    |> keyed "Start the camera"
+                    |> interop [ ( "tag", Encode.string "AcquireRemoteCamOk" ) ]
+                    |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Stop the camera") ]
         , test "the remote joins after four digits, then lights the switches the editor reports" <|
             \_ ->
                 phone

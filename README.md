@@ -24,6 +24,7 @@ Comments in the shader feed its uniforms and textures:
 | `// @slider1` to `// @slider4`    | Sliders of the remote, 0 to 1                                    |
 | `// @cam.frame`                   | Camera texture                                                   |
 | `// @tab.frame`                   | Shared tab texture                                               |
+| `// @remote.frame`                | Camera texture of the remote, started with its camera button     |
 | `// @sampler`                     | Texture sampler                                                  |
 
 ## Shortcuts
@@ -54,6 +55,8 @@ A phone on the same network can tap the tempo, flip the switches and feed `// @p
 
 1. Press the phone button in the status bar: it shows a four digit code.
 2. Open `/remote` on the phone and enter the code.
+
+The camera button on the remote streams the phone's back camera to `// @remote.frame`. The phone only allows it over HTTPS.
 
 The two pair through `/api/signal`, then talk directly over WebRTC. The function keeps the offer and the answer in memory, so a pairing that lands on two instances fails: press the button again.
 

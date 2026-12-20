@@ -90,4 +90,17 @@ suite =
 ) {}
 """
                     |> Expect.equal []
+        , test "binds the switches 1 to 9" <|
+            \_ ->
+                Uniform.parse """struct Uniforms {
+  strobe: f32, // @1
+  mirror: u32, // @9
+  none: f32, // @0
+  ten: f32, // @10
+}
+"""
+                    |> Expect.equal
+                        [ { offset = 0, scalar = Uniform.F32, count = 1, source = Uniform.Switch 1 }
+                        , { offset = 4, scalar = Uniform.U32, count = 1, source = Uniform.Switch 9 }
+                        ]
         ]

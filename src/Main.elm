@@ -20,6 +20,7 @@ import Json.Decode as Decode
 import Json.Encode as Encode
 import Phosphor
 import Process
+import Set
 import Task
 import Time
 import UI.Button as Button
@@ -63,6 +64,7 @@ type alias Model =
     , mic : Input Interop.Mic
     , tab : Stream { handle : Interop.Tab, audio : Interop.Sound }
     , tap : Tap
+    , switches : Set.Set Int
     , trap : Trap
     , platform : Interop.Platform
     , gpu : Gpu
@@ -205,6 +207,7 @@ init flags =
       , mic = Off
       , tab = Closed
       , tap = { times = [], bpm = 128, beat = 0 }
+      , switches = Set.empty
       , trap = Trapped
       , platform = saved.platform
       , gpu = Acquiring
@@ -256,6 +259,8 @@ struct Uniforms {
     bands: vec3f,      // @mic.bands
     beat: f32,         // @beat
     bpm: f32,          // @bpm
+    mirrorX: f32,      // @1
+    mirrorY: f32,      // @2
 }
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -311,12 +316,14 @@ fn circle(point: vec2f, center: vec2f, level: f32) -> f32 {
     return step(length(point - center), 0.15 + 0.3 * level);
 }
 
-// The camera, mirrored and cropped to fill the screen.
+// The camera, mirrored and cropped to fill the screen. Switch 1 mirrors it
+// back horizontally and switch 2 mirrors it vertically.
 fn cameraColor(pixel: vec2f) -> vec3f {
     let size = vec2f(textureDimensions(cam));
     let scale = max(u.resolution.x / size.x, u.resolution.y / size.y);
     let uv = (pixel - 0.5 * u.resolution) / (size * scale) + 0.5;
-    return textureSampleBaseClampToEdge(cam, bilinear, vec2f(1 - uv.x, uv.y)).rgb;
+    let mirrored = abs(vec2f(u.mirrorX, u.mirrorY) - vec2f(1 - uv.x, uv.y));
+    return textureSampleBaseClampToEdge(cam, bilinear, mirrored).rgb;
 }
 
 // Brightness of the inverted camera, so dark areas are close to 1.
@@ -800,6 +807,8 @@ type Msg
     | Tapped Float
     | Nudged Int
     | Faded Int
+    | Switched Int
+    | Inverted
     | TrapReleased
     | EditorBlurred
     | KeyRepeated
@@ -1151,6 +1160,15 @@ update msg model =
 
                                                         Uniform.Beat ->
                                                             Just [ beat ]
+
+                                                        Uniform.Switch number ->
+                                                            Just
+                                                                [ if Set.member number model.switches then
+                                                                    1
+
+                                                                  else
+                                                                    0
+                                                                ]
                                                     )
                                             )
                                             uniforms
@@ -1206,6 +1224,21 @@ update msg model =
             ( { model | hud = hud }
             , InteropPorts.fromElm (Interop.WriteLocalStorage { key = keys.hud, value = Just (String.fromInt hud) })
             )
+
+        Switched number ->
+            ( { model
+                | switches =
+                    if Set.member number model.switches then
+                        Set.remove number model.switches
+
+                    else
+                        Set.insert number model.switches
+              }
+            , Cmd.none
+            )
+
+        Inverted ->
+            ( { model | switches = Set.diff (Set.fromList (List.range 1 9)) model.switches }, Cmd.none )
 
         TrapReleased ->
             ( { model | trap = Released }, Cmd.none )
@@ -1930,6 +1963,8 @@ view model =
                             )
                         ]
                 , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
+                , Html.Lazy.lazy switchboard model.switches
+                , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
                 , tapper glyph.alt model.tap
                 , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
                 , provider model.openai
@@ -2025,6 +2060,36 @@ tapper alt { times, bpm } =
             ]
 
 
+switchboard : Set.Set Int -> Html Msg
+switchboard switches =
+    div [ class "flex h-6 items-center gap-1 px-1 font-mono tabular-nums" ]
+        (List.map
+            (\number ->
+                span
+                    [ class
+                        (if Set.member number switches then
+                            "text-green-400"
+
+                         else
+                            "text-muted-foreground"
+                        )
+                    , attribute "aria-label"
+                        ("Switch "
+                            ++ String.fromInt number
+                            ++ (if Set.member number switches then
+                                    " on"
+
+                                else
+                                    " off"
+                               )
+                        )
+                    ]
+                    [ text (String.fromInt number) ]
+            )
+            (List.range 1 9)
+        )
+
+
 shortcuts : { mod : String, alt : String, shift : String } -> Help -> Html Msg
 shortcuts { mod, alt, shift } help =
     Dialog.new
@@ -2057,6 +2122,8 @@ shortcuts { mod, alt, shift } help =
                     , ( ( alt, [ "- =" ] ), "Step the tempo down or up" )
                     , ( ( alt, [ "[ ]" ] ), "Fade the editor's backdrop out or in" )
                     , ( ( alt, [ "R" ] ), "Go back to the last rendered code" )
+                    , ( ( alt, [ "1 – 9" ] ), "Switch // @1 to // @9 on or off" )
+                    , ( ( alt, [ "0" ] ), "Invert the nine switches" )
                     ]
                 )
             ]
@@ -2590,6 +2657,9 @@ stroke model =
                     ( Dismissed, ( Option, False, "KeyR" ) ) ->
                         once RevertPressed
 
+                    ( Dismissed, ( Option, False, "Digit0" ) ) ->
+                        once Inverted
+
                     ( Dismissed, ( Plain, _, "tab" ) ) ->
                         case model.trap of
                             Trapped ->
@@ -2613,26 +2683,31 @@ stroke model =
                                 editing |> Decode.andThen (\_ -> watch TrapReleased)
 
                     _ ->
-                        if List.member key [ "arrowleft", "arrowright", "arrowup", "arrowdown", "home", "end", "pageup", "pagedown" ] then
-                            watch CaretMoved
+                        case ( layer, shift, String.toInt (String.replace "Digit" "" code) ) of
+                            ( Option, False, Just number ) ->
+                                once (Switched number)
 
-                        else
-                            case ( model.cursors, layer, key ) of
-                                ( Seeking _, Plain, "j" ) ->
-                                    claim (MatchPressed Interop.Previous)
+                            _ ->
+                                if List.member key [ "arrowleft", "arrowright", "arrowup", "arrowdown", "home", "end", "pageup", "pagedown" ] then
+                                    watch CaretMoved
 
-                                ( Seeking _, Plain, "k" ) ->
-                                    claim (MatchPressed Interop.Next)
+                                else
+                                    case ( model.cursors, layer, key ) of
+                                        ( Seeking _, Plain, "j" ) ->
+                                            claim (MatchPressed Interop.Previous)
 
-                                ( Seeking _, Plain, _ ) ->
-                                    if String.length key == 1 || List.member key [ "enter", "backspace", "delete" ] then
-                                        claim KeyRepeated
+                                        ( Seeking _, Plain, "k" ) ->
+                                            claim (MatchPressed Interop.Next)
 
-                                    else
-                                        Decode.fail "not a shortcut"
+                                        ( Seeking _, Plain, _ ) ->
+                                            if String.length key == 1 || List.member key [ "enter", "backspace", "delete" ] then
+                                                claim KeyRepeated
 
-                                _ ->
-                                    Decode.fail "not a shortcut"
+                                            else
+                                                Decode.fail "not a shortcut"
+
+                                        _ ->
+                                            Decode.fail "not a shortcut"
             )
 
 

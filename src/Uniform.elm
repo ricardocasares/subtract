@@ -25,6 +25,7 @@ type Source
     | TabBands
     | Bpm
     | Beat
+    | Switch Int
 
 
 type alias Binding =
@@ -200,6 +201,9 @@ size found =
         Beat ->
             1
 
+        Switch _ ->
+            1
+
 
 source : String -> Maybe Source
 source word =
@@ -232,4 +236,16 @@ source word =
             Just Beat
 
         _ ->
-            Nothing
+            if String.startsWith "@" word && String.length word == 2 then
+                String.toInt (String.dropLeft 1 word)
+                    |> Maybe.andThen
+                        (\number ->
+                            if number > 0 then
+                                Just (Switch number)
+
+                            else
+                                Nothing
+                        )
+
+            else
+                Nothing

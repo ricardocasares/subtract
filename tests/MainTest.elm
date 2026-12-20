@@ -8,6 +8,7 @@ import Json.Decode as Decode
 import Json.Encode as Encode
 import Main
 import ProgramTest exposing (ProgramTest)
+import Set
 import Test exposing (Test, describe, test)
 import Test.Html.Event as Event
 import Test.Html.Query as Query
@@ -127,6 +128,14 @@ suite =
                     , \_ -> beats 0 [ Main.Tapped 0, Main.Tapped 500, Main.Ticked 250, Main.Tapped 750 ]
                     ]
                     ()
+        , test "option with a digit flips its switch and option with 0 inverts them all" <|
+            \_ ->
+                start
+                    |> press (option "Digit1")
+                    |> press (option "Digit3")
+                    |> press (option "Digit3")
+                    |> press (option "Digit0")
+                    |> ProgramTest.expectModel (\model -> Expect.equal [ 2, 3, 4, 5, 6, 7, 8, 9 ] (Set.toList model.switches))
         , test "escape does not tap" <|
             \_ ->
                 start

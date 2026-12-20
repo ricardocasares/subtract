@@ -176,6 +176,7 @@ How the playground runs the shader:
   - @tab.bands: the shared tab's low, middle and high frequencies, 0 to 1 each, a vec3f.
   - @bpm: the tempo the user taps with Option + T or a button, in beats per minute, 128 until tapped twice, one f32.
   - @beat: where the current beat of that tempo is, from 0 at the beat up to 1 just before the next, starting again on each tap, one f32.
+  - @1 to @9: nine switches the user flips with Option + 1 to Option + 9 and inverts together with Option + 0, 1 when on and 0 when off, off at first, one value each.
 - Another binding is filled when a line comment after its declaration, on its line, has one of these words. All are for the fragment stage only.
   - @cam.frame: a texture_external with the camera's picture, sampled with textureSampleBaseClampToEdge.
   - @tab.frame: a texture_external with the shared tab's picture, sampled the same way.

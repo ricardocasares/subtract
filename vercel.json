@@ -2,6 +2,10 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "rewrites": [
     {
+      "source": "/remote",
+      "destination": "/index.html"
+    },
+    {
       "source": "/openai/auth/:path*",
       "destination": "https://auth.openai.com/:path*"
     },

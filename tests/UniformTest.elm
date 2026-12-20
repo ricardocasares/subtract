@@ -103,4 +103,22 @@ suite =
                         [ { offset = 0, scalar = Uniform.F32, count = 1, source = Uniform.Switch 1 }
                         , { offset = 4, scalar = Uniform.U32, count = 1, source = Uniform.Switch 9 }
                         ]
+        , test "binds the remote's pads 1 to 4 and sliders 1 to 4" <|
+            \_ ->
+                Uniform.parse """struct Uniforms {
+  finger: vec2f, // @pad1
+  held: vec3f, // @pad4
+  short: f32, // @pad2
+  none: vec2f, // @pad5
+  level: f32, // @slider1
+  depth: f32, // @slider4
+  zero: f32, // @slider0
+}
+"""
+                    |> Expect.equal
+                        [ { offset = 0, scalar = Uniform.F32, count = 2, source = Uniform.Pad 1 }
+                        , { offset = 16, scalar = Uniform.F32, count = 3, source = Uniform.Pad 4 }
+                        , { offset = 40, scalar = Uniform.F32, count = 1, source = Uniform.Slider 1 }
+                        , { offset = 44, scalar = Uniform.F32, count = 1, source = Uniform.Slider 4 }
+                        ]
         ]

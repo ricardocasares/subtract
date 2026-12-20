@@ -19,6 +19,11 @@ type Tab = Mic & {
   video: HTMLVideoElement;
 };
 
+type Peer = {
+  connection: RTCPeerConnection;
+  channel: RTCDataChannel;
+};
+
 //-- INIT
 
 const {
@@ -30,6 +35,7 @@ const {
   node: document.getElementById("app"),
   flags: {
     platform: /Mac|iPhone|iPad/.test(navigator.platform) ? "Mac" : "Other",
+    route: /\/remote\/?$/.test(location.pathname) ? "Remote" : "Studio",
   },
 });
 
@@ -503,6 +509,109 @@ subscribe(async (msg) => {
       field.setSelectionRange(start, end);
 
       return send({ tag: "ReplaceTextOk" });
+    }
+
+    case "AcquireRemote": {
+      const { code, role } = msg.data;
+      const connection = new RTCPeerConnection();
+
+      try {
+        const opening = new Promise<RTCDataChannel>((resolve, reject) => {
+          const wire = (channel: RTCDataChannel) =>
+            channel.readyState === "open"
+              ? resolve(channel)
+              : (channel.onopen = () => resolve(channel));
+
+          if (role === "Host") wire(connection.createDataChannel("remote"));
+          else connection.ondatachannel = ({ channel }) => wire(channel);
+
+          connection.onconnectionstatechange = () =>
+            connection.connectionState === "failed" &&
+            reject("The devices could not reach each other.");
+        });
+
+        opening.catch(() => {});
+
+        if (role === "Guest") {
+          const offered = await fetch(`/api/signal?key=${code}.offer`);
+
+          if (!offered.ok) {
+            throw offered.status === 404
+              ? "No remote is waiting with that code."
+              : `Signaling failed with ${offered.status}.`;
+          }
+
+          await connection.setRemoteDescription({
+            type: "offer",
+            sdp: await offered.text(),
+          });
+        }
+
+        await connection.setLocalDescription();
+        await new Promise<void>((resolve) => {
+          if (connection.iceGatheringState === "complete") return resolve();
+
+          connection.onicegatheringstatechange = () =>
+            connection.iceGatheringState === "complete" && resolve();
+        });
+
+        const told = await fetch(
+          `/api/signal?key=${code}.${role === "Host" ? "offer" : "answer"}`,
+          { method: "PUT", body: connection.localDescription?.sdp },
+        );
+
+        if (!told.ok) throw `Signaling failed with ${told.status}.`;
+
+        for (let tries = 0; role === "Host"; tries++) {
+          const answered = await fetch(`/api/signal?key=${code}.answer`);
+
+          if (answered.ok) {
+            await connection.setRemoteDescription({
+              type: "answer",
+              sdp: await answered.text(),
+            });
+            break;
+          }
+
+          if (tries === 120) throw "Nobody entered the code.";
+
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+        }
+
+        const channel = await opening;
+
+        channel.onmessage = ({ data }) =>
+          send({ tag: "RemoteReceived", text: String(data) });
+        channel.onclose = () => send({ tag: "RemoteLost" });
+        connection.onconnectionstatechange = () =>
+          connection.connectionState === "failed" && channel.close();
+
+        return send({
+          tag: "AcquireRemoteOk",
+          code,
+          peer: { connection, channel } as unknown as JsonValue,
+        });
+      } catch (error) {
+        connection.close();
+
+        return send({ tag: "AcquireRemoteErr", code, error: String(error) });
+      }
+    }
+
+    case "SendRemote": {
+      const { channel } = msg.data.peer as unknown as Peer;
+
+      if (channel.readyState === "open") channel.send(msg.data.text);
+
+      return;
+    }
+
+    case "ReleaseRemote": {
+      const { connection, channel } = msg.data.peer as unknown as Peer;
+
+      channel.onclose = null;
+
+      return connection.close();
     }
   }
 });

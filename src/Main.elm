@@ -1,4 +1,4 @@
-module Main exposing (Cursors, Editor, Gpu, Help, Input, Marks, Model, Msg(..), OpenAi, Preference, Stream, Tap, Trap, init, main, update, view)
+module Main exposing (Cursors, Editor, Gpu, Help, Input, Link, Marks, Model, Msg(..), OpenAi, Page, Preference, Stream, Tap, Trap, init, main, update, view)
 
 import Assist
 import Browser
@@ -6,6 +6,7 @@ import Browser.Dom
 import Browser.Events
 import Codex
 import Cursor
+import Dict
 import Diff
 import Html exposing (Html, button, canvas, dd, div, dl, dt, footer, pre, span, text, textarea)
 import Html.Attributes exposing (attribute, class, classList, disabled, height, href, id, rel, spellcheck, style, tabindex, target, type_, value, width)
@@ -20,6 +21,7 @@ import Json.Decode as Decode
 import Json.Encode as Encode
 import Phosphor
 import Process
+import Remote
 import Set
 import Task
 import Time
@@ -65,6 +67,10 @@ type alias Model =
     , tab : Stream { handle : Interop.Tab, audio : Interop.Sound }
     , tap : Tap
     , switches : Set.Set Int
+    , page : Page
+    , link : Link
+    , pads : Dict.Dict Int Remote.Touch
+    , sliders : Dict.Dict Int Float
     , trap : Trap
     , platform : Interop.Platform
     , gpu : Gpu
@@ -91,6 +97,18 @@ type alias Marks =
 
 type alias Tap =
     { times : List Float, bpm : Float, beat : Float }
+
+
+type Page
+    = Studio
+    | Controller Remote.Model
+
+
+type Link
+    = Unlinked
+    | Hosting String
+    | Linked Interop.Peer
+    | Unlinkable String
 
 
 type Trap
@@ -190,7 +208,7 @@ init : Decode.Value -> ( Model, Cmd Msg )
 init flags =
     let
         saved =
-            Result.withDefault { platform = Interop.Other } (InteropPorts.decodeFlags flags)
+            Result.withDefault { platform = Interop.Other, route = Interop.Studio } (InteropPorts.decodeFlags flags)
     in
     ( { code = shader
       , good = shader
@@ -208,19 +226,34 @@ init flags =
       , tab = Closed
       , tap = { times = [], bpm = 128, beat = 0 }
       , switches = Set.empty
+      , page =
+            case saved.route of
+                Interop.Studio ->
+                    Studio
+
+                Interop.Remote ->
+                    Controller Remote.init
+      , link = Unlinked
+      , pads = Dict.empty
+      , sliders = Dict.empty
       , trap = Trapped
       , platform = saved.platform
       , gpu = Acquiring
       , openai = SignedOut
       , preference = { model = Nothing, effort = Nothing, speed = Codex.Standard }
       }
-    , Cmd.batch
-        [ InteropPorts.fromElm (Interop.ReadLocalStorage { key = keys.draft })
-        , InteropPorts.fromElm (Interop.ReadLocalStorage { key = keys.settings })
-        , InteropPorts.fromElm (Interop.ReadLocalStorage { key = keys.session })
-        , InteropPorts.fromElm (Interop.ReadLocalStorage { key = keys.hud })
-        , Task.perform (\{ viewport } -> Resized (round viewport.width) (round viewport.height)) Browser.Dom.getViewport
-        ]
+    , case saved.route of
+        Interop.Studio ->
+            Cmd.batch
+                [ InteropPorts.fromElm (Interop.ReadLocalStorage { key = keys.draft })
+                , InteropPorts.fromElm (Interop.ReadLocalStorage { key = keys.settings })
+                , InteropPorts.fromElm (Interop.ReadLocalStorage { key = keys.session })
+                , InteropPorts.fromElm (Interop.ReadLocalStorage { key = keys.hud })
+                , Task.perform (\{ viewport } -> Resized (round viewport.width) (round viewport.height)) Browser.Dom.getViewport
+                ]
+
+        Interop.Remote ->
+            Cmd.none
     )
 
 
@@ -831,11 +864,48 @@ type Msg
     | EffortPicked String
     | FastPressed
     | LogoutPressed
+    | RemotePressed
+    | Dialed Time.Posix
+    | RemoteMsg Remote.Msg
     | GotInterop (Result Decode.Error Interop.ToElm)
 
 
 update : Msg -> Model -> ( Model, Cmd Msg )
 update msg model =
+    case ( model.page, msg ) of
+        ( Controller remote, RemoteMsg sent ) ->
+            Tuple.mapBoth (\moved -> { model | page = Controller moved }) (Cmd.map RemoteMsg) (Remote.update sent remote)
+
+        ( Controller remote, GotInterop (Ok incoming) ) ->
+            Tuple.mapBoth (\moved -> { model | page = Controller moved }) (Cmd.map RemoteMsg) (Remote.update (Remote.GotInterop incoming) remote)
+
+        ( Controller _, _ ) ->
+            ( model, Cmd.none )
+
+        ( Studio, _ ) ->
+            let
+                ( moved, cmd ) =
+                    react msg model
+            in
+            case moved.link of
+                Linked peer ->
+                    if moved.tap.bpm /= model.tap.bpm || moved.switches /= model.switches then
+                        ( moved, Cmd.batch [ cmd, mirror peer moved ] )
+
+                    else
+                        ( moved, cmd )
+
+                _ ->
+                    ( moved, cmd )
+
+
+mirror : Interop.Peer -> Model -> Cmd Msg
+mirror peer model =
+    InteropPorts.fromElm (Interop.SendRemote { peer = peer, text = Remote.echo { bpm = model.tap.bpm, switches = model.switches } })
+
+
+react : Msg -> Model -> ( Model, Cmd Msg )
+react msg model =
     case msg of
         Resized width height ->
             ( { model | viewport = Just { width = width, height = height } }, Cmd.none )
@@ -906,7 +976,7 @@ update msg model =
         Unwound code ->
             let
                 ( changed, cmd ) =
-                    update (CodeChanged code) model
+                    react (CodeChanged code) model
             in
             case List.head (List.filter (\marks -> marks.code == code) model.history) of
                 Just marks ->
@@ -1015,7 +1085,7 @@ update msg model =
             ( model, InteropPorts.fromElm (Interop.ReplaceText { id = "editor", from = from, to = to, text = text, start = start, end = end }) )
 
         CommentPressed edit ->
-            update (TabPressed edit) model
+            react (TabPressed edit) model
 
         CancelPressed ->
             case assist model.openai of
@@ -1169,6 +1239,26 @@ update msg model =
                                                                   else
                                                                     0
                                                                 ]
+
+                                                        Uniform.Pad number ->
+                                                            Just
+                                                                (case Dict.get number model.pads of
+                                                                    Just { x, y, held } ->
+                                                                        [ x
+                                                                        , y
+                                                                        , if held then
+                                                                            1
+
+                                                                          else
+                                                                            0
+                                                                        ]
+
+                                                                    Nothing ->
+                                                                        [ 0.5, 0.5, 0 ]
+                                                                )
+
+                                                        Uniform.Slider number ->
+                                                            Just [ Maybe.withDefault 0 (Dict.get number model.sliders) ]
                                                     )
                                             )
                                             uniforms
@@ -1593,10 +1683,83 @@ update msg model =
             case assist model.openai of
                 Proposed proposal ->
                     if proposal.base == model.code then
-                        update (CodeChanged (patched proposal)) model
+                        react (CodeChanged (patched proposal)) model
 
                     else
                         ( model, Cmd.none )
+
+                _ ->
+                    ( model, Cmd.none )
+
+        RemotePressed ->
+            case model.link of
+                Linked peer ->
+                    ( { model | link = Unlinked }, InteropPorts.fromElm (Interop.ReleaseRemote { peer = peer }) )
+
+                Hosting _ ->
+                    ( { model | link = Unlinked }, Cmd.none )
+
+                _ ->
+                    ( model, Task.perform Dialed Time.now )
+
+        Dialed now ->
+            let
+                code =
+                    String.padLeft 4 '0' (String.fromInt (modBy 10000 (Time.posixToMillis now)))
+            in
+            ( { model | link = Hosting code }, InteropPorts.fromElm (Interop.AcquireRemote { code = code, role = Interop.Host }) )
+
+        RemoteMsg _ ->
+            ( model, Cmd.none )
+
+        GotInterop (Ok (Interop.AcquireRemoteOk { code, peer })) ->
+            case model.link of
+                Hosting hosted ->
+                    if hosted == code then
+                        ( { model | link = Linked peer }, mirror peer model )
+
+                    else
+                        ( model, InteropPorts.fromElm (Interop.ReleaseRemote { peer = peer }) )
+
+                _ ->
+                    ( model, InteropPorts.fromElm (Interop.ReleaseRemote { peer = peer }) )
+
+        GotInterop (Ok (Interop.AcquireRemoteErr { code, error })) ->
+            case model.link of
+                Hosting hosted ->
+                    if hosted == code then
+                        ( { model | link = Unlinkable error }, Cmd.none )
+
+                    else
+                        ( model, Cmd.none )
+
+                _ ->
+                    ( model, Cmd.none )
+
+        GotInterop (Ok (Interop.RemoteReceived { text })) ->
+            case ( model.link, Remote.decode text ) of
+                ( Linked _, Just (Remote.Tap at) ) ->
+                    react (Tapped at) model
+
+                ( Linked _, Just (Remote.Flip number) ) ->
+                    react (Switched number) model
+
+                ( Linked _, Just Remote.Invert ) ->
+                    react Inverted model
+
+                ( Linked _, Just (Remote.Press pad touch) ) ->
+                    ( { model | pads = Dict.insert pad touch model.pads }, Cmd.none )
+
+                ( Linked _, Just (Remote.Slide slider value) ) ->
+                    ( { model | sliders = Dict.insert slider value model.sliders }, Cmd.none )
+
+                _ ->
+                    ( model, Cmd.none )
+
+        GotInterop (Ok Interop.RemoteLost) ->
+            case model.link of
+                Linked peer ->
+                    ( { model | link = Unlinked }, InteropPorts.fromElm (Interop.ReleaseRemote { peer = peer }) )
 
                 _ ->
                     ( model, Cmd.none )
@@ -1840,18 +2003,23 @@ audio wanted heard uniforms =
 
 subscriptions : Model -> Sub Msg
 subscriptions model =
-    Sub.batch
-        [ Sub.map GotInterop InteropPorts.toElm
-        , Browser.Events.onResize Resized
-        , Browser.Events.onKeyDown (Decode.map .message (stroke model))
-        , Browser.Events.onMouseMove (Decode.map2 MouseMoved (Decode.field "clientX" Decode.float) (Decode.field "clientY" Decode.float))
-        , case model.gpu of
-            Acquired _ ->
-                Browser.Events.onAnimationFrameDelta Ticked
+    case model.page of
+        Controller _ ->
+            Sub.map GotInterop InteropPorts.toElm
 
-            _ ->
-                Sub.none
-        ]
+        Studio ->
+            Sub.batch
+                [ Sub.map GotInterop InteropPorts.toElm
+                , Browser.Events.onResize Resized
+                , Browser.Events.onKeyDown (Decode.map .message (stroke model))
+                , Browser.Events.onMouseMove (Decode.map2 MouseMoved (Decode.field "clientX" Decode.float) (Decode.field "clientY" Decode.float))
+                , case model.gpu of
+                    Acquired _ ->
+                        Browser.Events.onAnimationFrameDelta Ticked
+
+                    _ ->
+                        Sub.none
+                ]
 
 
 
@@ -1860,6 +2028,16 @@ subscriptions model =
 
 view : Model -> Html Msg
 view model =
+    case model.page of
+        Controller remote ->
+            Html.map RemoteMsg (Remote.view remote)
+
+        Studio ->
+            studio model
+
+
+studio : Model -> Html Msg
+studio model =
     let
         glyph =
             glyphs model.platform
@@ -1939,6 +2117,8 @@ view model =
                 , toggle Phosphor.microphone Phosphor.microphoneSlash "microphone" ( glyph.alt, [ "M" ] ) (MicPressed Interop.Next) (usage model.gpu).mic model.mic
                 , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
                 , share glyph.alt (usage model.gpu).tab model.tab
+                , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
+                , pairing model.link
                 , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
                 , tip "Line and column" Nothing (Html.Lazy.lazy2 position model.caret model.code)
                 , Html.Lazy.lazy2 tally model.code model.cursors
@@ -2517,6 +2697,36 @@ share alt used flow =
             , onClick SharePressed
             ]
             [ Phosphor.browsers Phosphor.Regular |> Phosphor.withClass "size-4" |> Phosphor.toHtml [] ]
+
+
+pairing : Link -> Html Msg
+pairing link =
+    let
+        { label, wanted, code } =
+            case link of
+                Unlinked ->
+                    { label = "Pair a phone remote", wanted = Idle, code = "" }
+
+                Hosting hosted ->
+                    { label = "Open /remote on your phone and enter " ++ hosted, wanted = Missing, code = hosted }
+
+                Linked _ ->
+                    { label = "Unpair the phone remote", wanted = Live, code = "" }
+
+                Unlinkable error ->
+                    { label = "Phone remote: " ++ error, wanted = Dead, code = "" }
+    in
+    tip label Nothing <|
+        button
+            [ type_ "button"
+            , class "flex h-6 items-center gap-1 rounded-sm px-1 tabular-nums outline-none hover:bg-muted"
+            , class (tint wanted)
+            , attribute "aria-label" label
+            , onClick RemotePressed
+            ]
+            [ Phosphor.deviceMobile Phosphor.Regular |> Phosphor.withClass "size-4" |> Phosphor.toHtml []
+            , text code
+            ]
 
 
 type Layer

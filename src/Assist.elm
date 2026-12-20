@@ -177,6 +177,8 @@ How the playground runs the shader:
   - @bpm: the tempo the user taps with Option + T or a button, in beats per minute, 128 until tapped twice, one f32.
   - @beat: where the current beat of that tempo is, from 0 at the beat up to 1 just before the next, starting again on each tap, one f32.
   - @1 to @9: nine switches the user flips with Option + 1 to Option + 9 and inverts together with Option + 0, 1 when on and 0 when off, off at first, one value each.
+  - @pad1 to @pad4: up to four fingers on the touch pad of the user's phone remote, x from 0 at the left to 1 at the right and y from 0 at the bottom to 1 at the top, a vec2f, or a vec3f whose z is 1 while the finger is down. A lifted finger keeps its place, and it is 0.5, 0.5 before the first touch.
+  - @slider1 to @slider4: four sliders of that remote, 0 at the bottom to 1 at the top, 0 at first, one f32 each.
 - Another binding is filled when a line comment after its declaration, on its line, has one of these words. All are for the fragment stage only.
   - @cam.frame: a texture_external with the camera's picture, sampled with textureSampleBaseClampToEdge.
   - @tab.frame: a texture_external with the shared tab's picture, sampled the same way.

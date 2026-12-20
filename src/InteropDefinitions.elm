@@ -1,4 +1,4 @@
-module InteropDefinitions exposing (Cam, Fault, Flags, FromElm(..), Gpu, Kind(..), Mic, Order(..), Pipeline, Platform(..), Sound(..), Tab, ToElm(..), interop, sound)
+module InteropDefinitions exposing (Cam, Fault, Flags, FromElm(..), Gpu, Kind(..), Mic, Order(..), Peer, Pipeline, Platform(..), Role(..), Route(..), Sound(..), Tab, ToElm(..), interop, sound)
 
 import Json.Decode
 import Json.Encode
@@ -46,6 +46,10 @@ type Tab
     = TabHandle Json.Decode.Value
 
 
+type Peer
+    = PeerHandle Json.Decode.Value
+
+
 sound : Tab -> Mic
 sound (TabHandle value) =
     MicHandle value
@@ -66,6 +70,14 @@ type FromElm
     | WriteLocalStorage { key : String, value : Maybe String }
     | Copy { text : String }
     | ReplaceText { id : String, from : Int, to : Int, text : String, start : Int, end : Int }
+    | AcquireRemote { code : String, role : Role }
+    | SendRemote { peer : Peer, text : String }
+    | ReleaseRemote { peer : Peer }
+
+
+type Role
+    = Host
+    | Guest
 
 
 type Kind
@@ -103,10 +115,19 @@ type ToElm
     | CopyErr { error : String }
     | ReplaceTextOk
     | ReplaceTextErr { error : String }
+    | AcquireRemoteOk { code : String, peer : Peer }
+    | AcquireRemoteErr { code : String, error : String }
+    | RemoteReceived { text : String }
+    | RemoteLost
 
 
 type alias Flags =
-    { platform : Platform }
+    { platform : Platform, route : Route }
+
+
+type Route
+    = Studio
+    | Remote
 
 
 type Platform
@@ -122,7 +143,7 @@ type Order
 fromElm : Encoder FromElm
 fromElm =
     TsEncode.union
-        (\acquireGpu compileShader draw listDevices acquireCam releaseCam acquireMic releaseMic acquireTab releaseTab readLocalStorage writeLocalStorage copy replaceText value ->
+        (\acquireGpu compileShader draw listDevices acquireCam releaseCam acquireMic releaseMic acquireTab releaseTab readLocalStorage writeLocalStorage copy replaceText acquireRemote sendRemote releaseRemote value ->
             case value of
                 AcquireGpu data ->
                     acquireGpu data
@@ -165,6 +186,15 @@ fromElm =
 
                 ReplaceText data ->
                     replaceText data
+
+                AcquireRemote data ->
+                    acquireRemote data
+
+                SendRemote data ->
+                    sendRemote data
+
+                ReleaseRemote data ->
+                    releaseRemote data
         )
         |> TsEncode.variantTagged "AcquireGpu"
             (TsEncode.object
@@ -302,6 +332,37 @@ fromElm =
                 , TsEncode.required "end" .end TsEncode.int
                 ]
             )
+        |> TsEncode.variantTagged "AcquireRemote"
+            (TsEncode.object
+                [ TsEncode.required "code" .code TsEncode.string
+                , TsEncode.required "role"
+                    .role
+                    (TsEncode.union
+                        (\host guest value ->
+                            case value of
+                                Host ->
+                                    host
+
+                                Guest ->
+                                    guest
+                        )
+                        |> TsEncode.variantLiteral (Json.Encode.string "Host")
+                        |> TsEncode.variantLiteral (Json.Encode.string "Guest")
+                        |> TsEncode.buildUnion
+                    )
+                ]
+            )
+        |> TsEncode.variantTagged "SendRemote"
+            (TsEncode.object
+                [ TsEncode.required "peer" .peer peerHandle
+                , TsEncode.required "text" .text TsEncode.string
+                ]
+            )
+        |> TsEncode.variantTagged "ReleaseRemote"
+            (TsEncode.object
+                [ TsEncode.required "peer" .peer peerHandle
+                ]
+            )
         |> TsEncode.buildUnion
 
 
@@ -328,6 +389,11 @@ micHandle =
 tabHandle : Encoder Tab
 tabHandle =
     TsEncode.map (\(TabHandle value) -> value) TsEncode.value
+
+
+peerHandle : Encoder Peer
+peerHandle =
+    TsEncode.map (\(PeerHandle value) -> value) TsEncode.value
 
 
 audio : Encoder { offset : Int, audio : Mic }
@@ -400,6 +466,10 @@ toElm =
         , ( "CopyErr", TsDecode.map (\error -> CopyErr { error = error }) (TsDecode.field "error" TsDecode.string) )
         , ( "ReplaceTextOk", TsDecode.succeed ReplaceTextOk )
         , ( "ReplaceTextErr", TsDecode.map (\error -> ReplaceTextErr { error = error }) (TsDecode.field "error" TsDecode.string) )
+        , ( "AcquireRemoteOk", TsDecode.map2 (\code peer -> AcquireRemoteOk { code = code, peer = peer }) (TsDecode.field "code" TsDecode.string) (TsDecode.field "peer" (TsDecode.map PeerHandle TsDecode.value)) )
+        , ( "AcquireRemoteErr", TsDecode.map2 (\code error -> AcquireRemoteErr { code = code, error = error }) (TsDecode.field "code" TsDecode.string) (TsDecode.field "error" TsDecode.string) )
+        , ( "RemoteReceived", TsDecode.map (\text -> RemoteReceived { text = text }) (TsDecode.field "text" TsDecode.string) )
+        , ( "RemoteLost", TsDecode.succeed RemoteLost )
         ]
 
 
@@ -436,11 +506,18 @@ fault =
 
 flags : Decoder Flags
 flags =
-    TsDecode.map Flags
+    TsDecode.map2 Flags
         (TsDecode.field "platform"
             (TsDecode.oneOf
                 [ TsDecode.literal Mac (Json.Encode.string "Mac")
                 , TsDecode.literal Other (Json.Encode.string "Other")
+                ]
+            )
+        )
+        (TsDecode.field "route"
+            (TsDecode.oneOf
+                [ TsDecode.literal Studio (Json.Encode.string "Studio")
+                , TsDecode.literal Remote (Json.Encode.string "Remote")
                 ]
             )
         )

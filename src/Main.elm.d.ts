@@ -17,6 +17,9 @@ export interface ElmApp {
 }
 
 export type FromElm =
+  | { data: { peer: JsonValue }; tag: "ReleaseRemote" }
+  | { data: { peer: JsonValue; text: string }; tag: "SendRemote" }
+  | { data: { code: string; role: "Guest" | "Host" }; tag: "AcquireRemote" }
   | {
       data: {
         end: number;
@@ -103,9 +106,13 @@ export type ToElm =
   | { tag: "CopyOk" }
   | { error: string; tag: "CopyErr" }
   | { tag: "ReplaceTextOk" }
-  | { error: string; tag: "ReplaceTextErr" };
+  | { error: string; tag: "ReplaceTextErr" }
+  | { code: string; peer: JsonValue; tag: "AcquireRemoteOk" }
+  | { code: string; error: string; tag: "AcquireRemoteErr" }
+  | { tag: "RemoteReceived"; text: string }
+  | { tag: "RemoteLost" };
 
-export type Flags = { platform: "Mac" | "Other" };
+export type Flags = { platform: "Mac" | "Other"; route: "Studio" | "Remote" };
 
 export namespace Main {
   function init(options: { node?: HTMLElement | null; flags: Flags }): ElmApp;

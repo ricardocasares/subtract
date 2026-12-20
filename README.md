@@ -20,6 +20,8 @@ Comments in the shader feed its uniforms and textures:
 | `// @bpm`                         | Tempo, 128 until tapped with `⌥T` or the status bar button       |
 | `// @beat`                        | Position in the current beat, 0 to 1, starting again on each tap |
 | `// @1` to `// @9`                | Switches, 1 when on and 0 when off, flipped with `⌥1` to `⌥9`    |
+| `// @pad1` to `// @pad4`          | Fingers on the remote's pad, x and y from 0 to 1, then 1 if held |
+| `// @slider1` to `// @slider4`    | Sliders of the remote, 0 to 1                                    |
 | `// @cam.frame`                   | Camera texture                                                   |
 | `// @tab.frame`                   | Shared tab texture                                               |
 | `// @sampler`                     | Texture sampler                                                  |
@@ -46,6 +48,15 @@ Comments in the shader feed its uniforms and textures:
 
 Outside macOS, `⌘` is `Ctrl` and `⌥` is `Alt`.
 
+## Remote
+
+A phone on the same network can tap the tempo, flip the switches and feed `// @pad1` to `// @pad4` and `// @slider1` to `// @slider4`.
+
+1. Press the phone button in the status bar: it shows a four digit code.
+2. Open `/remote` on the phone and enter the code.
+
+The two pair through `/api/signal`, then talk directly over WebRTC. The function keeps the offer and the answer in memory, so a pairing that lands on two instances fails: press the button again.
+
 ## Development
 
 Elm 0.19.3, Vite, elm-ts-interop, Tailwind v4 and TypeScript, run with [Bun](https://bun.sh).
@@ -56,6 +67,8 @@ bun run dev      # dev server
 bun run test     # elm-test
 bun run build    # production build in dist/
 ```
+
+To use the remote in development, serve the app to the network with `bun run dev:vite --host`.
 
 Signing in to ChatGPT and asking Codex go through a proxy at `/openai/*`: `vite.config.ts` in development, `vercel.json` in production.
 

@@ -50,6 +50,9 @@ These override everything else in this file:
 
 - Shadowing is an error in Elm.
 - Follow the `elm-patterns` skill.
+- Use type design to avoid illegal states.
+- Think about types first then write code.
+- Never use wildcards when pattern matching.
 - Never write comments, except for code markers.
 - Use `Maybe.map` instead of `Nothing -> Nothing`.
 - One word record field when possible (`scheme`, `theme`, `key`).

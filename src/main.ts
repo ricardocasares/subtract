@@ -23,6 +23,7 @@ type Peer = {
   connection: RTCPeerConnection;
   channel: RTCDataChannel;
   video: HTMLVideoElement;
+  wake?: WakeLockSentinel;
 };
 
 //-- INIT
@@ -33,10 +34,8 @@ const {
     interopFromElm: { subscribe },
   },
 } = Elm.Main.init({
-  node: document.getElementById("app"),
   flags: {
     platform: /Mac|iPhone|iPad/.test(navigator.platform) ? "Mac" : "Other",
-    route: /\/remote\/?$/.test(location.pathname) ? "Remote" : "Studio",
   },
 });
 
@@ -560,7 +559,9 @@ subscribe(async (msg) => {
         opening.catch(() => {});
 
         if (role === "Guest") {
-          const offered = await fetch(`/api/signal?key=${code}.offer`);
+          const offered = await fetch(`/api/signal?key=${code}.offer`, {
+            cache: "no-store",
+          });
 
           if (!offered.ok) {
             throw offered.status === 404
@@ -593,34 +594,71 @@ subscribe(async (msg) => {
 
         if (!told.ok) throw `Signaling failed with ${told.status}.`;
 
-        for (let tries = 0; role === "Host"; tries++) {
-          const answered = await fetch(`/api/signal?key=${code}.answer`);
+        if (role === "Host") {
+          const answered = await fetch(`/api/signal?key=${code}.answer`, {
+            cache: "no-store",
+          });
 
-          if (answered.ok) {
-            await connection.setRemoteDescription({
-              type: "answer",
-              sdp: await answered.text(),
-            });
-            break;
+          if (!answered.ok) {
+            throw answered.status === 404
+              ? "No remote opened the code."
+              : `Signaling failed with ${answered.status}.`;
           }
 
-          if (tries === 120) throw "Nobody entered the code.";
-
-          await new Promise((resolve) => setTimeout(resolve, 1000));
+          await connection.setRemoteDescription({
+            type: "answer",
+            sdp: await answered.text(),
+          });
         }
 
         const channel = await opening;
+        const peer: Peer = { connection, channel, video };
+        let heard = Date.now();
 
-        channel.onmessage = ({ data }) =>
-          send({ tag: "RemoteReceived", text: String(data) });
-        channel.onclose = () => send({ tag: "RemoteLost" });
+        const lost = () => {
+          clearInterval(pulse);
+          channel.onclose = null;
+          send({ tag: "RemoteLost", code });
+        };
+
+        const pulse = setInterval(() => {
+          if (!channel.onclose) return clearInterval(pulse);
+
+          if (channel.readyState !== "open" || Date.now() - heard > 5000) {
+            return lost();
+          }
+
+          channel.send("");
+
+          if (
+            role === "Guest" &&
+            document.visibilityState === "visible" &&
+            peer.wake?.released !== false
+          ) {
+            navigator.wakeLock?.request("screen").then(
+              (wake) => {
+                if (!channel.onclose) return wake.release();
+
+                peer.wake = wake;
+              },
+              () => {},
+            );
+          }
+        }, 1000);
+
+        channel.onmessage = ({ data }) => {
+          heard = Date.now();
+
+          if (data) send({ tag: "RemoteReceived", text: String(data) });
+        };
+        channel.onclose = lost;
         connection.onconnectionstatechange = () =>
           connection.connectionState === "failed" && channel.close();
 
         return send({
           tag: "AcquireRemoteOk",
           code,
-          peer: { connection, channel, video } as unknown as JsonValue,
+          peer: peer as unknown as JsonValue,
         });
       } catch (error) {
         connection.close();
@@ -638,9 +676,10 @@ subscribe(async (msg) => {
     }
 
     case "ReleaseRemote": {
-      const { connection, channel } = msg.data.peer as unknown as Peer;
+      const { connection, channel, wake } = msg.data.peer as unknown as Peer;
 
       channel.onclose = null;
+      wake?.release();
       connection.getSenders().forEach(({ track }) => track?.stop());
 
       return connection.close();

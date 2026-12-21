@@ -1,5 +1,7 @@
 module Remote exposing (Camera, Echo, Link, Model, Msg(..), Signal(..), Touch, Used, decode, echo, encode, init, update, view)
 
+import Browser.Events
+import Browser.Navigation as Navigation
 import Dict exposing (Dict)
 import Html exposing (Html, button, div, p, span, text)
 import Html.Attributes exposing (attribute, class, classList, disabled, style, type_)
@@ -10,7 +12,9 @@ import InteropPorts
 import Json.Decode as Decode
 import Json.Encode as Encode
 import Phosphor
+import Process
 import Set exposing (Set)
+import Task
 
 
 
@@ -152,8 +156,9 @@ type alias Model =
 
 
 type Link
-    = Dialing { digits : String, error : Maybe String }
-    | Joining
+    = Dialing String
+    | Joining { code : String, retries : Int }
+    | Parked { code : String, error : String }
     | Linked Interop.Peer
 
 
@@ -164,16 +169,32 @@ type Camera
     | Jammed String
 
 
-init : Model
-init =
-    { link = Dialing { digits = "", error = Nothing }
-    , camera = Resting
-    , echo = { bpm = 128, switches = Set.empty, used = { switches = Set.empty, sliders = Set.empty, pads = Set.empty } }
-    , taps = 0
-    , fingers = Dict.empty
-    , pads = Dict.empty
-    , sliders = Dict.empty
-    }
+init : Maybe String -> ( Model, Cmd Msg )
+init opened =
+    let
+        ( link, cmd ) =
+            case opened of
+                Just code ->
+                    join code
+
+                Nothing ->
+                    ( Dialing "", Cmd.none )
+    in
+    ( { link = link
+      , camera = Resting
+      , echo = { bpm = 128, switches = Set.empty, used = { switches = Set.empty, sliders = Set.empty, pads = Set.empty } }
+      , taps = 0
+      , fingers = Dict.empty
+      , pads = Dict.empty
+      , sliders = Dict.empty
+      }
+    , cmd
+    )
+
+
+join : String -> ( Link, Cmd Msg )
+join code =
+    ( Joining { code = code, retries = 120 }, InteropPorts.fromElm (Interop.AcquireRemote { code = code, role = Interop.Guest }) )
 
 
 
@@ -187,26 +208,34 @@ type Msg
     | PadReleased Int
     | SliderMoved Int Float
     | CameraPressed
+    | RetryPressed
+    | VisibilityChanged Browser.Events.Visibility
+    | Redialed String
     | GotInterop Interop.ToElm
 
 
-update : Msg -> Model -> ( Model, Cmd Msg )
-update msg model =
+update : Maybe Navigation.Key -> Msg -> Model -> ( Model, Cmd Msg )
+update navigation msg model =
     case msg of
         KeyPressed number ->
             case model.link of
-                Dialing { digits } ->
+                Dialing digits ->
                     let
                         code =
                             digits ++ String.fromInt number
                     in
                     if String.length code < 4 then
-                        ( { model | link = Dialing { digits = code, error = Nothing } }, Cmd.none )
+                        ( { model | link = Dialing code }, Cmd.none )
 
                     else
-                        ( { model | link = Joining }, InteropPorts.fromElm (Interop.AcquireRemote { code = code, role = Interop.Guest }) )
+                        Tuple.mapBoth (\link -> { model | link = link })
+                            (\cmd -> Cmd.batch [ cmd, visit navigation ("/remote/" ++ code) ])
+                            (join code)
 
-                Joining ->
+                Joining _ ->
+                    ( model, Cmd.none )
+
+                Parked _ ->
                     ( model, Cmd.none )
 
                 Linked _ ->
@@ -219,13 +248,13 @@ update msg model =
         TapPressed at ->
             case model.link of
                 Dialing _ ->
-                    ( { model | link = Dialing { digits = "", error = Nothing } }, Cmd.none )
-
-                Joining ->
-                    ( model, Cmd.none )
+                    ( { model | link = Dialing "" }, Cmd.none )
 
                 Linked _ ->
                     ( { model | taps = model.taps + 1 }, send model.link (Tap at) )
+
+                _ ->
+                    ( { model | link = Dialing "", camera = Resting }, visit navigation "/remote" )
 
         PadTouched pointer { x, y } ->
             let
@@ -302,20 +331,75 @@ update msg model =
                 _ ->
                     ( model, Cmd.none )
 
-        GotInterop (Interop.AcquireRemoteOk { peer }) ->
+        RetryPressed ->
             case model.link of
-                Joining ->
-                    ( { model | link = Linked peer }
-                    , Cmd.batch (List.map (\( number, value ) -> send (Linked peer) (Slide number value)) (Dict.toList model.sliders))
-                    )
+                Parked { code } ->
+                    Tuple.mapFirst (\link -> { model | link = link }) (join code)
+
+                _ ->
+                    ( model, Cmd.none )
+
+        VisibilityChanged Browser.Events.Visible ->
+            case model.link of
+                Parked { code } ->
+                    Tuple.mapFirst (\link -> { model | link = link }) (join code)
+
+                Joining joining ->
+                    ( { model | link = Joining { joining | retries = 120 } }, Cmd.none )
+
+                _ ->
+                    ( model, Cmd.none )
+
+        VisibilityChanged Browser.Events.Hidden ->
+            ( model, Cmd.none )
+
+        Redialed code ->
+            case model.link of
+                Joining joining ->
+                    if joining.code == code then
+                        ( model, InteropPorts.fromElm (Interop.AcquireRemote { code = code, role = Interop.Guest }) )
+
+                    else
+                        ( model, Cmd.none )
+
+                _ ->
+                    ( model, Cmd.none )
+
+        GotInterop (Interop.AcquireRemoteOk { code, peer }) ->
+            case model.link of
+                Joining joining ->
+                    if joining.code /= code then
+                        ( model, InteropPorts.fromElm (Interop.ReleaseRemote { peer = peer }) )
+
+                    else
+                        let
+                            slides =
+                                List.map (\( number, value ) -> send (Linked peer) (Slide number value)) (Dict.toList model.sliders)
+                        in
+                        if model.camera == Rolling then
+                            ( { model | link = Linked peer, camera = Starting }
+                            , Cmd.batch (InteropPorts.fromElm (Interop.AcquireRemoteCam { peer = peer }) :: slides)
+                            )
+
+                        else
+                            ( { model | link = Linked peer }, Cmd.batch slides )
 
                 _ ->
                     ( model, InteropPorts.fromElm (Interop.ReleaseRemote { peer = peer }) )
 
-        GotInterop (Interop.AcquireRemoteErr { error }) ->
+        GotInterop (Interop.AcquireRemoteErr { code, error }) ->
             case model.link of
-                Joining ->
-                    ( { model | link = Dialing { digits = "", error = Just error } }, Cmd.none )
+                Joining joining ->
+                    if joining.code /= code then
+                        ( model, Cmd.none )
+
+                    else if joining.retries > 0 then
+                        ( { model | link = Joining { joining | retries = joining.retries - 1 } }
+                        , Task.perform (\_ -> Redialed code) (Process.sleep 1000)
+                        )
+
+                    else
+                        ( { model | link = Parked { code = code, error = error }, camera = Resting }, Cmd.none )
 
                 _ ->
                     ( model, Cmd.none )
@@ -323,11 +407,21 @@ update msg model =
         GotInterop (Interop.RemoteReceived received) ->
             ( { model | echo = Maybe.withDefault model.echo (heard received.text) }, Cmd.none )
 
-        GotInterop Interop.RemoteLost ->
+        GotInterop (Interop.RemoteLost { code }) ->
             case model.link of
                 Linked peer ->
-                    ( { model | link = Dialing { digits = "", error = Just "The connection was lost." }, camera = Resting }
-                    , InteropPorts.fromElm (Interop.ReleaseRemote { peer = peer })
+                    ( { model
+                        | link = Tuple.first (join code)
+                        , camera =
+                            if model.camera == Rolling then
+                                Rolling
+
+                            else
+                                Resting
+                        , fingers = Dict.empty
+                        , pads = Dict.map (\_ touch -> { touch | held = False }) model.pads
+                      }
+                    , Cmd.batch [ InteropPorts.fromElm (Interop.ReleaseRemote { peer = peer }), Tuple.second (join code) ]
                     )
 
                 _ ->
@@ -335,6 +429,11 @@ update msg model =
 
         GotInterop _ ->
             ( model, Cmd.none )
+
+
+visit : Maybe Navigation.Key -> String -> Cmd msg
+visit navigation path =
+    Maybe.withDefault Cmd.none (Maybe.map (\held -> Navigation.replaceUrl held path) navigation)
 
 
 send : Link -> Signal -> Cmd Msg
@@ -405,14 +504,26 @@ plate lit =
         "border-[#1c1c1c] bg-[#2a2a2a] text-white/85"
 
 
-dial : Link -> Html msg
+dial : Link -> Html Msg
 dial link =
     div [ class well, class "flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-8 text-center", attribute "role" "status" ]
         (case link of
-            Dialing { digits, error } ->
+            Dialing digits ->
                 [ p [ class "text-[11px] leading-relaxed font-medium tracking-[0.08em] text-white/70 uppercase" ] [ text "Enter the code shown on your computer" ]
                 , p [ class "font-mono text-4xl tracking-[0.3em] text-[#6effd6] tabular-nums" ] [ text (String.padRight 4 '·' digits) ]
-                , p [ class "min-h-4 text-xs text-[#f7e300]" ] [ text (Maybe.withDefault "" error) ]
+                ]
+
+            Parked { code, error } ->
+                [ p [ class "text-xs text-[#f7e300]" ] [ text error ]
+                , button
+                    [ type_ "button"
+                    , class tile
+                    , class (plate False)
+                    , class "px-4 text-[11px] tracking-[0.04em] uppercase"
+                    , attribute "aria-label" ("Try " ++ code ++ " again")
+                    , on "pointerdown" (Decode.succeed RetryPressed)
+                    ]
+                    [ text "Try again" ]
                 ]
 
             _ ->
@@ -428,6 +539,16 @@ unlinked link =
 
         _ ->
             True
+
+
+dialing : Link -> Bool
+dialing link =
+    case link of
+        Dialing _ ->
+            True
+
+        _ ->
+            False
 
 
 lens : Model -> Html Msg
@@ -564,7 +685,7 @@ key model number =
                 _ ->
                     "Digit " ++ String.fromInt number
             )
-        , disabled (not (unlinked model.link || Set.member number model.echo.used.switches))
+        , disabled (not (dialing model.link || Set.member number model.echo.used.switches))
         , on "pointerdown" (Decode.succeed (KeyPressed number))
         ]
         [ text (String.fromInt number) ]

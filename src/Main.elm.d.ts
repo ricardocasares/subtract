@@ -113,11 +113,11 @@ export type ToElm =
   | { code: string; peer: JsonValue; tag: "AcquireRemoteOk" }
   | { code: string; error: string; tag: "AcquireRemoteErr" }
   | { tag: "RemoteReceived"; text: string }
-  | { tag: "RemoteLost" }
+  | { code: string; tag: "RemoteLost" }
   | { tag: "AcquireRemoteCamOk" }
   | { error: string; tag: "AcquireRemoteCamErr" };
 
-export type Flags = { platform: "Mac" | "Other"; route: "Studio" | "Remote" };
+export type Flags = { platform: "Mac" | "Other" };
 
 export namespace Main {
   function init(options: { node?: HTMLElement | null; flags: Flags }): ElmApp;

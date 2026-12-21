@@ -1,4 +1,4 @@
-module InteropDefinitions exposing (Cam, Fault, Flags, FromElm(..), Gpu, Kind(..), Mic, Order(..), Peer, Pipeline, Platform(..), Role(..), Route(..), Sound(..), Tab, ToElm(..), interop, sound)
+module InteropDefinitions exposing (Cam, Fault, Flags, FromElm(..), Gpu, Kind(..), Mic, Order(..), Peer, Pipeline, Platform(..), Role(..), Sound(..), Tab, ToElm(..), interop, sound)
 
 import Json.Decode
 import Json.Encode
@@ -120,18 +120,13 @@ type ToElm
     | AcquireRemoteOk { code : String, peer : Peer }
     | AcquireRemoteErr { code : String, error : String }
     | RemoteReceived { text : String }
-    | RemoteLost
+    | RemoteLost { code : String }
     | AcquireRemoteCamOk
     | AcquireRemoteCamErr { error : String }
 
 
 type alias Flags =
-    { platform : Platform, route : Route }
-
-
-type Route
-    = Studio
-    | Remote
+    { platform : Platform }
 
 
 type Platform
@@ -498,7 +493,7 @@ toElm =
         , ( "AcquireRemoteOk", TsDecode.map2 (\code peer -> AcquireRemoteOk { code = code, peer = peer }) (TsDecode.field "code" TsDecode.string) (TsDecode.field "peer" (TsDecode.map PeerHandle TsDecode.value)) )
         , ( "AcquireRemoteErr", TsDecode.map2 (\code error -> AcquireRemoteErr { code = code, error = error }) (TsDecode.field "code" TsDecode.string) (TsDecode.field "error" TsDecode.string) )
         , ( "RemoteReceived", TsDecode.map (\text -> RemoteReceived { text = text }) (TsDecode.field "text" TsDecode.string) )
-        , ( "RemoteLost", TsDecode.succeed RemoteLost )
+        , ( "RemoteLost", TsDecode.map (\code -> RemoteLost { code = code }) (TsDecode.field "code" TsDecode.string) )
         , ( "AcquireRemoteCamOk", TsDecode.succeed AcquireRemoteCamOk )
         , ( "AcquireRemoteCamErr", TsDecode.map (\error -> AcquireRemoteCamErr { error = error }) (TsDecode.field "error" TsDecode.string) )
         ]
@@ -537,18 +532,11 @@ fault =
 
 flags : Decoder Flags
 flags =
-    TsDecode.map2 Flags
+    TsDecode.map Flags
         (TsDecode.field "platform"
             (TsDecode.oneOf
                 [ TsDecode.literal Mac (Json.Encode.string "Mac")
                 , TsDecode.literal Other (Json.Encode.string "Other")
-                ]
-            )
-        )
-        (TsDecode.field "route"
-            (TsDecode.oneOf
-                [ TsDecode.literal Studio (Json.Encode.string "Studio")
-                , TsDecode.literal Remote (Json.Encode.string "Remote")
                 ]
             )
         )

@@ -21,14 +21,26 @@ export default {
         return new Response(null, { status: 413 });
       }
 
-      if (kind === "offer") slots.delete(`${code}.answer`);
+      slots.delete(`${code}.${kind === "offer" ? "answer" : "offer"}`);
 
       slots.set(key, { sdp, at: now });
 
       return new Response(null, { status: 204 });
     }
 
-    const slot = slots.get(key);
+    const fresh = () => {
+      const held = slots.get(key);
+
+      return held && (kind === "answer" || Date.now() - held.at < 20_000)
+        ? held
+        : undefined;
+    };
+
+    for (let waited = 0; waited < 250 && !fresh(); waited++) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+
+    const slot = fresh();
 
     return slot
       ? new Response(slot.sdp, { headers: { "Cache-Control": "no-store" } })

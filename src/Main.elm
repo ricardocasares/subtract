@@ -4,6 +4,7 @@ import Assist
 import Browser
 import Browser.Dom
 import Browser.Events
+import Browser.Navigation as Navigation
 import Codex
 import Cursor
 import Dict
@@ -33,16 +34,20 @@ import UI.Separator as Separator
 import UI.Spinner as Spinner
 import UI.Tooltip as Tooltip
 import Uniform
+import Url
+import Url.Parser as Parser exposing ((</>))
 import Wgsl
 
 
 main : Program Decode.Value Model Msg
 main =
-    Browser.element
-        { init = init
+    Browser.application
+        { init = \flags url key -> init flags url (Just key)
         , update = update
-        , view = view
+        , view = \model -> { title = "subtract", body = [ view model ] }
         , subscriptions = subscriptions
+        , onUrlRequest = LinkClicked
+        , onUrlChange = always UrlChanged
         }
 
 
@@ -69,6 +74,8 @@ type alias Model =
     , switches : Set.Set Int
     , page : Page
     , link : Link
+    , key : Maybe Navigation.Key
+    , visibility : Browser.Events.Visibility
     , pads : Dict.Dict Int Remote.Touch
     , sliders : Dict.Dict Int Float
     , trap : Trap
@@ -107,8 +114,8 @@ type Page
 type Link
     = Unlinked
     | Hosting String
+    | Paused String
     | Linked Interop.Peer Feed
-    | Unlinkable String
 
 
 type Feed
@@ -209,11 +216,61 @@ type Draft
     | Invalid { error : String, faults : List Interop.Fault }
 
 
-init : Decode.Value -> ( Model, Cmd Msg )
-init flags =
+type Route
+    = Editor (Maybe String)
+    | Phone (Maybe String)
+
+
+route : Url.Url -> Route
+route url =
+    let
+        code =
+            Parser.custom "CODE"
+                (\segment ->
+                    if String.length segment == 4 && String.all Char.isDigit segment then
+                        Just segment
+
+                    else
+                        Nothing
+                )
+    in
+    Maybe.withDefault (Editor Nothing)
+        (Parser.parse
+            (Parser.oneOf
+                [ Parser.map (Editor Nothing) Parser.top
+                , Parser.map (Just >> Editor) code
+                , Parser.map (Phone Nothing) (Parser.s "remote")
+                , Parser.map (Just >> Phone) (Parser.s "remote" </> code)
+                ]
+            )
+            url
+        )
+
+
+init : Decode.Value -> Url.Url -> Maybe Navigation.Key -> ( Model, Cmd Msg )
+init flags url key =
     let
         saved =
-            Result.withDefault { platform = Interop.Other, route = Interop.Studio } (InteropPorts.decodeFlags flags)
+            Result.withDefault { platform = Interop.Other } (InteropPorts.decodeFlags flags)
+
+        ( page, link, cmd ) =
+            case route url of
+                Editor code ->
+                    ( Studio
+                    , Maybe.withDefault Unlinked (Maybe.map Hosting code)
+                    , Cmd.batch
+                        [ InteropPorts.fromElm (Interop.ReadLocalStorage { key = keys.draft })
+                        , InteropPorts.fromElm (Interop.ReadLocalStorage { key = keys.settings })
+                        , InteropPorts.fromElm (Interop.ReadLocalStorage { key = keys.session })
+                        , InteropPorts.fromElm (Interop.ReadLocalStorage { key = keys.hud })
+                        , Task.perform (\{ viewport } -> Resized (round viewport.width) (round viewport.height)) Browser.Dom.getViewport
+                        , Maybe.withDefault Cmd.none (Maybe.map host code)
+                        ]
+                    )
+
+                Phone code ->
+                    Remote.init code
+                        |> (\( remote, joining ) -> ( Controller remote, Unlinked, Cmd.map RemoteMsg joining ))
     in
     ( { code = shader
       , good = shader
@@ -231,14 +288,10 @@ init flags =
       , tab = Closed
       , tap = { times = [], bpm = 128, beat = 0 }
       , switches = Set.empty
-      , page =
-            case saved.route of
-                Interop.Studio ->
-                    Studio
-
-                Interop.Remote ->
-                    Controller Remote.init
-      , link = Unlinked
+      , page = page
+      , link = link
+      , key = key
+      , visibility = Browser.Events.Visible
       , pads = Dict.empty
       , sliders = Dict.empty
       , trap = Trapped
@@ -247,19 +300,18 @@ init flags =
       , openai = SignedOut
       , preference = { model = Nothing, effort = Nothing, speed = Codex.Standard }
       }
-    , case saved.route of
-        Interop.Studio ->
-            Cmd.batch
-                [ InteropPorts.fromElm (Interop.ReadLocalStorage { key = keys.draft })
-                , InteropPorts.fromElm (Interop.ReadLocalStorage { key = keys.settings })
-                , InteropPorts.fromElm (Interop.ReadLocalStorage { key = keys.session })
-                , InteropPorts.fromElm (Interop.ReadLocalStorage { key = keys.hud })
-                , Task.perform (\{ viewport } -> Resized (round viewport.width) (round viewport.height)) Browser.Dom.getViewport
-                ]
-
-        Interop.Remote ->
-            Cmd.none
+    , cmd
     )
+
+
+visit : Model -> String -> Cmd Msg
+visit model path =
+    Maybe.withDefault Cmd.none (Maybe.map (\key -> Navigation.replaceUrl key path) model.key)
+
+
+host : String -> Cmd Msg
+host code =
+    InteropPorts.fromElm (Interop.AcquireRemote { code = code, role = Interop.Host })
 
 
 keys : { settings : String, session : String, draft : String, good : String, hud : String }
@@ -929,6 +981,10 @@ type Msg
     | LogoutPressed
     | RemotePressed
     | Dialed Time.Posix
+    | Redialed String
+    | VisibilityChanged Browser.Events.Visibility
+    | LinkClicked Browser.UrlRequest
+    | UrlChanged
     | RemoteMsg Remote.Msg
     | GotInterop (Result Decode.Error Interop.ToElm)
 
@@ -937,10 +993,10 @@ update : Msg -> Model -> ( Model, Cmd Msg )
 update msg model =
     case ( model.page, msg ) of
         ( Controller remote, RemoteMsg sent ) ->
-            Tuple.mapBoth (\moved -> { model | page = Controller moved }) (Cmd.map RemoteMsg) (Remote.update sent remote)
+            Tuple.mapBoth (\moved -> { model | page = Controller moved }) (Cmd.map RemoteMsg) (Remote.update model.key sent remote)
 
         ( Controller remote, GotInterop (Ok incoming) ) ->
-            Tuple.mapBoth (\moved -> { model | page = Controller moved }) (Cmd.map RemoteMsg) (Remote.update (Remote.GotInterop incoming) remote)
+            Tuple.mapBoth (\moved -> { model | page = Controller moved }) (Cmd.map RemoteMsg) (Remote.update model.key (Remote.GotInterop incoming) remote)
 
         ( Controller _, _ ) ->
             ( model, Cmd.none )
@@ -1755,20 +1811,49 @@ react msg model =
         RemotePressed ->
             case model.link of
                 Linked peer _ ->
-                    ( { model | link = Unlinked }, InteropPorts.fromElm (Interop.ReleaseRemote { peer = peer }) )
+                    ( { model | link = Unlinked }
+                    , Cmd.batch [ InteropPorts.fromElm (Interop.ReleaseRemote { peer = peer }), visit model "/" ]
+                    )
 
-                Hosting _ ->
-                    ( { model | link = Unlinked }, Cmd.none )
+                Unlinked ->
+                    ( model, Task.perform Dialed Time.now )
 
                 _ ->
-                    ( model, Task.perform Dialed Time.now )
+                    ( { model | link = Unlinked }, visit model "/" )
 
         Dialed now ->
             let
                 code =
                     String.padLeft 4 '0' (String.fromInt (modBy 10000 (Time.posixToMillis now)))
             in
-            ( { model | link = Hosting code }, InteropPorts.fromElm (Interop.AcquireRemote { code = code, role = Interop.Host }) )
+            ( { model | link = Hosting code }, Cmd.batch [ host code, visit model ("/" ++ code) ] )
+
+        Redialed code ->
+            if model.link /= Hosting code then
+                ( model, Cmd.none )
+
+            else if model.visibility == Browser.Events.Visible then
+                ( model, host code )
+
+            else
+                ( { model | link = Paused code }, Cmd.none )
+
+        VisibilityChanged visibility ->
+            case ( visibility, model.link ) of
+                ( Browser.Events.Visible, Paused code ) ->
+                    ( { model | link = Hosting code, visibility = visibility }, host code )
+
+                _ ->
+                    ( { model | visibility = visibility }, Cmd.none )
+
+        LinkClicked (Browser.Internal url) ->
+            ( model, Navigation.load (Url.toString url) )
+
+        LinkClicked (Browser.External url) ->
+            ( model, Navigation.load url )
+
+        UrlChanged ->
+            ( model, Cmd.none )
 
         RemoteMsg _ ->
             ( model, Cmd.none )
@@ -1785,17 +1870,12 @@ react msg model =
                 _ ->
                     ( model, InteropPorts.fromElm (Interop.ReleaseRemote { peer = peer }) )
 
-        GotInterop (Ok (Interop.AcquireRemoteErr { code, error })) ->
-            case model.link of
-                Hosting hosted ->
-                    if hosted == code then
-                        ( { model | link = Unlinkable error }, Cmd.none )
+        GotInterop (Ok (Interop.AcquireRemoteErr { code })) ->
+            if model.link == Hosting code then
+                ( model, Task.perform (\_ -> Redialed code) (Process.sleep 1000) )
 
-                    else
-                        ( model, Cmd.none )
-
-                _ ->
-                    ( model, Cmd.none )
+            else
+                ( model, Cmd.none )
 
         GotInterop (Ok (Interop.RemoteReceived { text })) ->
             case ( model.link, Remote.decode text ) of
@@ -1826,10 +1906,12 @@ react msg model =
         GotInterop (Ok (Interop.AcquireRemoteCamErr _)) ->
             ( model, Cmd.none )
 
-        GotInterop (Ok Interop.RemoteLost) ->
+        GotInterop (Ok (Interop.RemoteLost { code })) ->
             case model.link of
                 Linked peer _ ->
-                    ( { model | link = Unlinked }, InteropPorts.fromElm (Interop.ReleaseRemote { peer = peer }) )
+                    ( { model | link = Hosting code, pads = Dict.map (\_ touch -> { touch | held = False }) model.pads }
+                    , Cmd.batch [ InteropPorts.fromElm (Interop.ReleaseRemote { peer = peer }), host code ]
+                    )
 
                 _ ->
                     ( model, Cmd.none )
@@ -2075,11 +2157,15 @@ subscriptions : Model -> Sub Msg
 subscriptions model =
     case model.page of
         Controller _ ->
-            Sub.map GotInterop InteropPorts.toElm
+            Sub.batch
+                [ Sub.map GotInterop InteropPorts.toElm
+                , Browser.Events.onVisibilityChange (Remote.VisibilityChanged >> RemoteMsg)
+                ]
 
         Studio ->
             Sub.batch
                 [ Sub.map GotInterop InteropPorts.toElm
+                , Browser.Events.onVisibilityChange VisibilityChanged
                 , Browser.Events.onResize Resized
                 , Browser.Events.onKeyDown (Decode.map .message (stroke model))
                 , Browser.Events.onMouseMove (Decode.map2 MouseMoved (Decode.field "clientX" Decode.float) (Decode.field "clientY" Decode.float))
@@ -2777,13 +2863,13 @@ pairing link =
                     { label = "Pair a phone remote", wanted = Idle, code = "" }
 
                 Hosting hosted ->
-                    { label = "Open /remote on your phone and enter " ++ hosted, wanted = Missing, code = hosted }
+                    { label = "Open /remote/" ++ hosted ++ " on your phone", wanted = Missing, code = hosted }
+
+                Paused hosted ->
+                    { label = "Open /remote/" ++ hosted ++ " on your phone", wanted = Missing, code = hosted }
 
                 Linked _ _ ->
                     { label = "Unpair the phone remote", wanted = Live, code = "" }
-
-                Unlinkable error ->
-                    { label = "Phone remote: " ++ error, wanted = Dead, code = "" }
     in
     tip label Nothing <|
         button

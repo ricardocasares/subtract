@@ -1,5 +1,6 @@
 module MainTest exposing (suite)
 
+import Browser.Events
 import Codex
 import Dict
 import Expect
@@ -17,16 +18,12 @@ import Test.Html.Query as Query
 import Test.Html.Selector as Selector
 import Time
 import TsJson.Decode as TsDecode
+import Url
 
 
 start : ProgramTest Main.Model Main.Msg (Cmd Main.Msg)
 start =
-    ProgramTest.createElement
-        { init = Main.init
-        , update = Main.update
-        , view = Main.view
-        }
-        |> ProgramTest.start (flags "Mac")
+    opened "Mac" "/"
 
 
 stored : String -> String -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg) -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg)
@@ -186,7 +183,9 @@ suite =
                     tabs expected test_ =
                         test_
                             |> ProgramTest.ensureView
-                                (Event.simulate (keydown tab)
+                                (Query.children []
+                                    >> Query.first
+                                    >> Event.simulate (keydown tab)
                                     >> Event.toResult
                                     >> Result.map (\_ -> ())
                                     >> Result.mapError (\_ -> ())
@@ -303,7 +302,9 @@ suite =
                     keys key expected test_ =
                         test_
                             |> ProgramTest.ensureView
-                                (Event.simulate (keydown (plain key))
+                                (Query.children []
+                                    >> Query.first
+                                    >> Event.simulate (keydown (plain key))
                                     >> Event.toResult
                                     >> Result.map (\_ -> ())
                                     >> Result.mapError (\_ -> ())
@@ -511,7 +512,7 @@ suite =
                                         >> Query.has (List.map (\key -> Selector.containing [ Selector.tag "kbd", Selector.containing [ Selector.text key ] ]) keys)
                                     )
                             )
-                            >> (\expectations -> Expect.all expectations (ProgramTest.createElement { init = Main.init, update = Main.update, view = Main.view } |> ProgramTest.start (flags platform)))
+                            >> (\expectations -> Expect.all expectations (opened platform "/"))
                 in
                 Expect.all
                     [ \_ ->
@@ -543,13 +544,13 @@ suite =
             \_ ->
                 start
                     |> ProgramTest.update (Main.Dialed (Time.millisToPosix 81234))
-                    |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Open /remote on your phone and enter 1234") ]
+                    |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Open /remote/1234 on your phone") ]
         , test "a pairing for another code is not kept" <|
             \_ ->
                 start
                     |> ProgramTest.update (Main.Dialed (Time.millisToPosix 81234))
                     |> interop [ ( "tag", Encode.string "AcquireRemoteOk" ), ( "code", Encode.string "9999" ), ( "peer", Encode.null ) ]
-                    |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Open /remote on your phone and enter 1234") ]
+                    |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Open /remote/1234 on your phone") ]
         , test "a paired remote flips the switches 0 to 4" <|
             \_ ->
                 paired
@@ -573,9 +574,80 @@ suite =
         , test "signals are ignored once the remote is lost" <|
             \_ ->
                 paired
-                    |> interop [ ( "tag", Encode.string "RemoteLost" ) ]
+                    |> lost
                     |> signalled (Remote.Flip 3)
                     |> ProgramTest.expectModel (\model -> Expect.equal Set.empty model.switches)
+        , test "a lost remote is awaited under the same code until it is back" <|
+            \_ ->
+                paired
+                    |> lost
+                    |> ProgramTest.ensureViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Open /remote/1234 on your phone") ]
+                    |> refused
+                    |> ProgramTest.ensureViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Open /remote/1234 on your phone") ]
+                    |> interop [ ( "tag", Encode.string "AcquireRemoteOk" ), ( "code", Encode.string "1234" ), ( "peer", Encode.null ) ]
+                    |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Unpair the phone remote") ]
+        , test "a lost remote lets go of its pads" <|
+            \_ ->
+                paired
+                    |> signalled (Remote.Press 1 { x = 0.25, y = 0.75, held = True })
+                    |> lost
+                    |> ProgramTest.expectModel (\model -> Expect.equal [ ( 1, { x = 0.25, y = 0.75, held = False } ) ] (Dict.toList model.pads))
+        , test "an editor opened on a code offers it to the remote" <|
+            \_ ->
+                opened "Mac" "/1234"
+                    |> refused
+                    |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Open /remote/1234 on your phone") ]
+        , test "anything but four digits is not a code" <|
+            \_ ->
+                Expect.all
+                    [ \_ -> opened "Mac" "/123" |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Pair a phone remote") ]
+                    , \_ -> opened "Mac" "/remote/12345" |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Pair a phone remote") ]
+                    ]
+                    ()
+        , test "a remote opened on a code links without dialing" <|
+            \_ ->
+                opened "Mac" "/remote/1234/"
+                    |> ProgramTest.ensureViewHas [ Selector.text "Linking" ]
+                    |> interop [ ( "tag", Encode.string "AcquireRemoteOk" ), ( "code", Encode.string "1234" ), ( "peer", Encode.null ) ]
+                    |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Tap") ]
+        , test "a remote that loses the editor keeps asking for it with its code" <|
+            \_ ->
+                linked
+                    |> lost
+                    |> ProgramTest.ensureViewHas [ Selector.text "Linking" ]
+                    |> refused
+                    |> ProgramTest.ensureViewHas [ Selector.text "Linking" ]
+                    |> interop [ ( "tag", Encode.string "AcquireRemoteOk" ), ( "code", Encode.string "1234" ), ( "peer", Encode.null ) ]
+                    |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Tap") ]
+        , test "a remote that finds no editor waits to be tapped or shown" <|
+            \_ ->
+                let
+                    parked =
+                        List.foldl (always refused) (lost linked) (List.range 0 120)
+                            |> ProgramTest.ensureViewHas [ Selector.text "No remote is waiting with that code." ]
+                in
+                Expect.all
+                    [ \_ -> parked |> keyed "Try 1234 again" |> ProgramTest.expectViewHas [ Selector.text "Linking" ]
+                    , \_ -> parked |> ProgramTest.update (Main.RemoteMsg (Remote.VisibilityChanged Browser.Events.Visible)) |> ProgramTest.expectViewHas [ Selector.text "Linking" ]
+                    , \_ -> parked |> keyed "Clear" |> ProgramTest.expectViewHas [ Selector.text "····" ]
+                    ]
+                    ()
+        , test "a remote that lost the editor dials again once cleared" <|
+            \_ ->
+                linked
+                    |> lost
+                    |> keyed "Clear"
+                    |> ProgramTest.expectViewHas [ Selector.text "····" ]
+        , test "a remote that was filming films again once the editor is back" <|
+            \_ ->
+                linked
+                    |> keyed "Start the camera"
+                    |> interop [ ( "tag", Encode.string "AcquireRemoteCamOk" ) ]
+                    |> lost
+                    |> interop [ ( "tag", Encode.string "AcquireRemoteOk" ), ( "code", Encode.string "1234" ), ( "peer", Encode.null ) ]
+                    |> ProgramTest.ensureViewHas [ Selector.all [ Selector.attribute (Html.Attributes.attribute "aria-label" "Start the camera"), Selector.class "animate-pulse" ] ]
+                    |> interop [ ( "tag", Encode.string "AcquireRemoteCamOk" ) ]
+                    |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Stop the camera") ]
         , test "a shader with the remote's camera asks for it until the remote films" <|
             \_ ->
                 let
@@ -657,16 +729,6 @@ suite =
                           )
                         ]
                     |> ProgramTest.expectView (Expect.all [ has "Slider 3" on, has "Slider 0" off, has "Pad" on ])
-        , test "a refused code lets the remote dial again" <|
-            \_ ->
-                List.foldl keyed phone [ "Digit 1", "Digit 2", "Digit 3", "Digit 4" ]
-                    |> interop [ ( "tag", Encode.string "AcquireRemoteErr" ), ( "code", Encode.string "1234" ), ( "error", Encode.string "No remote is waiting with that code." ) ]
-                    |> ProgramTest.expectView
-                        (Expect.all
-                            [ Query.has [ Selector.text "No remote is waiting with that code." ]
-                            , Query.has [ Selector.text "····" ]
-                            ]
-                        )
         ]
 
 
@@ -677,7 +739,20 @@ interop fields =
 
 flags : String -> Encode.Value
 flags platform =
-    Encode.object [ ( "platform", Encode.string platform ), ( "route", Encode.string "Studio" ) ]
+    Encode.object [ ( "platform", Encode.string platform ) ]
+
+
+opened : String -> String -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg)
+opened platform path =
+    ProgramTest.createApplication
+        { init = \saved url () -> Main.init saved url Nothing
+        , update = Main.update
+        , view = \model -> { title = "", body = [ Main.view model ] }
+        , onUrlRequest = Main.LinkClicked
+        , onUrlChange = always Main.UrlChanged
+        }
+        |> ProgramTest.withBaseUrl ("https://subtract.test" ++ path)
+        |> ProgramTest.start (flags platform)
 
 
 paired : ProgramTest Main.Model Main.Msg (Cmd Main.Msg)
@@ -692,10 +767,25 @@ signalled signal =
     interop [ ( "tag", Encode.string "RemoteReceived" ), ( "text", Encode.string (Remote.encode signal) ) ]
 
 
+lost : ProgramTest Main.Model Main.Msg (Cmd Main.Msg) -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg)
+lost =
+    interop [ ( "tag", Encode.string "RemoteLost" ), ( "code", Encode.string "1234" ) ]
+
+
+refused : ProgramTest Main.Model Main.Msg (Cmd Main.Msg) -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg)
+refused =
+    interop [ ( "tag", Encode.string "AcquireRemoteErr" ), ( "code", Encode.string "1234" ), ( "error", Encode.string "No remote is waiting with that code." ) ]
+
+
+linked : ProgramTest Main.Model Main.Msg (Cmd Main.Msg)
+linked =
+    List.foldl keyed phone [ "Digit 1", "Digit 2", "Digit 3", "Digit 4" ]
+        |> interop [ ( "tag", Encode.string "AcquireRemoteOk" ), ( "code", Encode.string "1234" ), ( "peer", Encode.null ) ]
+
+
 phone : ProgramTest Main.Model Main.Msg (Cmd Main.Msg)
 phone =
-    ProgramTest.createElement { init = Main.init, update = Main.update, view = Main.view }
-        |> ProgramTest.start (Encode.object [ ( "platform", Encode.string "Mac" ), ( "route", Encode.string "Remote" ) ])
+    opened "Mac" "/remote"
 
 
 keyed : String -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg) -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg)
@@ -744,12 +834,12 @@ editing value from to =
 
 press : List ( String, Encode.Value ) -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg) -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg)
 press fields =
-    ProgramTest.simulateDomEvent identity (keydown fields)
+    ProgramTest.simulateDomEvent (Query.children [] >> Query.first) (keydown fields)
 
 
 decoded : String -> List ( String, Encode.Value ) -> Result () Main.Msg
 decoded platform fields =
-    Main.view (Tuple.first (Main.init (flags platform)))
+    Main.view (Tuple.first (Main.init (flags platform) { protocol = Url.Https, host = "subtract.test", port_ = Nothing, path = "/", query = Nothing, fragment = Nothing } Nothing))
         |> Query.fromHtml
         |> Event.simulate (keydown fields)
         |> Event.toResult

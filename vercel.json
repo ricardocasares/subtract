@@ -2,16 +2,16 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "rewrites": [
     {
-      "source": "/remote",
-      "destination": "/index.html"
-    },
-    {
       "source": "/openai/auth/:path*",
       "destination": "https://auth.openai.com/:path*"
     },
     {
       "source": "/openai/chatgpt/:path*",
       "destination": "https://chatgpt.com/backend-api/:path*"
+    },
+    {
+      "source": "/(.*)",
+      "destination": "/index.html"
     }
   ]
 }

@@ -29,7 +29,7 @@ suite =
             \_ ->
                 let
                     start =
-                        Remote.init
+                        Tuple.first (Remote.init Nothing)
 
                     echo =
                         start.echo
@@ -38,10 +38,10 @@ suite =
                         echo.used
 
                     touch pointer x model =
-                        Tuple.first (Remote.update (Remote.PadTouched pointer { x = x, y = 0.5 }) model)
+                        Tuple.first (Remote.update Nothing (Remote.PadTouched pointer { x = x, y = 0.5 }) model)
 
                     lift pointer model =
-                        Tuple.first (Remote.update (Remote.PadReleased pointer) model)
+                        Tuple.first (Remote.update Nothing (Remote.PadReleased pointer) model)
                 in
                 { start | echo = { echo | used = { used | pads = Set.fromList [ 0, 1 ] } } }
                     |> touch 7 0.1

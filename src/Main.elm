@@ -2694,6 +2694,11 @@ studio model =
                     Broken message ->
                         tip message Nothing (span [ class "mx-1.5 size-2 rounded-full bg-red-400", attribute "role" "img", attribute "aria-label" message ] [])
                 , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
+                , library glyph.mod model.folder
+                , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
+                , tip "Line and column" Nothing (Html.Lazy.lazy2 position model.caret model.code)
+                , Html.Lazy.lazy2 tally model.code model.cursors
+                , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
                 , toggle Phosphor.videoCamera Phosphor.videoCameraSlash "camera" ( glyph.alt, [ "C" ] ) (CamPressed Interop.Next) (usage model.gpu).cam model.cam
                 , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
                 , toggle Phosphor.microphone Phosphor.microphoneSlash "microphone" ( glyph.alt, [ "M" ] ) (MicPressed Interop.Next) (usage model.gpu).mic model.mic
@@ -2701,11 +2706,6 @@ studio model =
                 , share glyph.alt (usage model.gpu).tab model.tab
                 , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
                 , pairing model.link
-                , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
-                , library glyph.mod model.folder
-                , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
-                , tip "Line and column" Nothing (Html.Lazy.lazy2 position model.caret model.code)
-                , Html.Lazy.lazy2 tally model.code model.cursors
                 ]
             , div [ class "pointer-events-none absolute left-1/2 hidden -translate-x-1/2 items-center gap-1.5 font-mono font-bold sm:flex" ]
                 [ Phosphor.subtractSquare Phosphor.Bold |> Phosphor.withClass "size-4" |> Phosphor.toHtml []

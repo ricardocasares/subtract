@@ -453,7 +453,7 @@ send link signal =
 view : Model -> Html Msg
 view model =
     div
-        [ class "dark fixed inset-0 flex touch-none flex-col gap-2.5 bg-[#3b3b3b] font-sans text-white select-none [-webkit-tap-highlight-color:transparent] [-webkit-touch-callout:none]"
+        [ class "dark fixed inset-0 flex touch-none flex-col gap-2.5 bg-black font-sans text-white select-none [-webkit-tap-highlight-color:transparent] [-webkit-touch-callout:none]"
         , class "pt-[max(0.75rem,env(safe-area-inset-top))] pr-[max(0.75rem,env(safe-area-inset-right))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))]"
         ]
         (case model.link of
@@ -468,8 +468,8 @@ view model =
             _ ->
                 (case model.link of
                     Linked _ ->
-                        [ div [ class "grid min-h-0 flex-1 grid-cols-5 gap-2.5" ]
-                            [ div [ class "col-span-2 grid min-h-0 grid-cols-5 grid-rows-[1fr_auto] gap-1.5 landscape:gap-2.5" ]
+                        [ div [ class "grid min-h-0 flex-1 gap-2.5 portrait:grid-rows-[2fr_3fr] landscape:grid-cols-5" ]
+                            [ div [ class "grid min-h-0 grid-cols-5 grid-rows-[1fr_auto] landscape:col-span-2 gap-1.5 landscape:gap-2.5" ]
                                 (List.map (\number -> fader (Set.member number model.echo.used.sliders) number (Maybe.withDefault 0 (Dict.get number model.sliders))) (List.range 0 4)
                                     ++ List.map (key model) (List.range 0 4)
                                 )
@@ -486,7 +486,7 @@ view model =
 
                             _ ->
                                 text ""
-                       , div [ class "flex h-14 items-stretch gap-2.5 border-t border-white/30 pt-2.5" ]
+                       , div [ class "flex h-14 items-stretch gap-2.5 border-t border-white/15 pt-2.5" ]
                             [ lens model
                             , div [ class "flex-1" ] []
                             , tapper model
@@ -502,7 +502,7 @@ legend =
 
 well : String
 well =
-    "rounded-xs border border-[#1c1c1c] bg-[#2a2a2a]"
+    "rounded-xs border border-[#262626] bg-[#0d0d0d]"
 
 
 plate : Bool -> String
@@ -511,7 +511,7 @@ plate lit =
         "border-[#f7e300] border-b-4 border-b-[#a89b00] bg-[#f7e300] text-black"
 
     else
-        "border-[#1c1c1c] bg-[#2a2a2a] text-white/85"
+        "border-[#2e2e2e] bg-[#161616] text-white/85"
 
 
 dial : Link -> Html Msg
@@ -586,7 +586,7 @@ surface : Model -> Html Msg
 surface model =
     div
         [ class well
-        , class "relative col-span-3 min-h-0 overflow-hidden transition-opacity duration-200 [&_*]:pointer-events-none"
+        , class "relative min-h-0 overflow-hidden landscape:col-span-3 transition-opacity duration-200 [&_*]:pointer-events-none"
         , classList [ ( "opacity-30", Set.isEmpty model.echo.used.pads ) ]
         , attribute "aria-disabled" (flag (Set.isEmpty model.echo.used.pads))
         , style "background-image" "radial-gradient(rgb(255 255 255 / 0.1) 1px, transparent 1px)"

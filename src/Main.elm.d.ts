@@ -18,6 +18,10 @@ export interface ElmApp {
 
 export type FromElm =
   | {
+      data: { folder: JsonValue | null; name: string; text: string };
+      tag: "SaveFile";
+    }
+  | {
       data: { folder: JsonValue; name: string; text: string };
       tag: "WriteFile";
     }
@@ -133,7 +137,9 @@ export type ToElm =
   | { name: string; tag: "ReadFileOk"; text: string }
   | { error: string; name: string; tag: "ReadFileErr" }
   | { name: string; tag: "WriteFileOk" }
-  | { error: string; name: string; tag: "WriteFileErr" };
+  | { error: string; name: string; tag: "WriteFileErr" }
+  | { name: string | null; tag: "SaveFileOk" }
+  | { error: string | null; tag: "SaveFileErr" };
 
 export type Flags = { platform: "Mac" | "Other" };
 

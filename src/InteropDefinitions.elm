@@ -84,6 +84,7 @@ type FromElm
     | ListFolder { folder : Folder, name : String }
     | ReadFile { folder : Folder, name : String }
     | WriteFile { folder : Folder, name : String, text : String }
+    | SaveFile { folder : Maybe Folder, name : String, text : String }
 
 
 type Role
@@ -142,6 +143,8 @@ type ToElm
     | ReadFileErr { name : String, error : String }
     | WriteFileOk { name : String }
     | WriteFileErr { name : String, error : String }
+    | SaveFileOk { name : Maybe String }
+    | SaveFileErr { error : Maybe String }
 
 
 type alias Flags =
@@ -161,7 +164,7 @@ type Order
 fromElm : Encoder FromElm
 fromElm =
     TsEncode.union
-        (\acquireGpu compileShader draw listDevices acquireCam releaseCam acquireMic releaseMic acquireTab releaseTab readLocalStorage writeLocalStorage copy replaceText acquireRemote sendRemote releaseRemote acquireRemoteCam releaseRemoteCam acquireFolder recallFolder listFolder readFile writeFile value ->
+        (\acquireGpu compileShader draw listDevices acquireCam releaseCam acquireMic releaseMic acquireTab releaseTab readLocalStorage writeLocalStorage copy replaceText acquireRemote sendRemote releaseRemote acquireRemoteCam releaseRemoteCam acquireFolder recallFolder listFolder readFile writeFile saveFile value ->
             case value of
                 AcquireGpu data ->
                     acquireGpu data
@@ -234,6 +237,9 @@ fromElm =
 
                 WriteFile data ->
                     writeFile data
+
+                SaveFile data ->
+                    saveFile data
         )
         |> TsEncode.variantTagged "AcquireGpu"
             (TsEncode.object
@@ -442,6 +448,13 @@ fromElm =
                 , TsEncode.required "text" .text TsEncode.string
                 ]
             )
+        |> TsEncode.variantTagged "SaveFile"
+            (TsEncode.object
+                [ TsEncode.required "folder" .folder (TsEncode.maybe folderHandle)
+                , TsEncode.required "name" .name TsEncode.string
+                , TsEncode.required "text" .text TsEncode.string
+                ]
+            )
         |> TsEncode.buildUnion
 
 
@@ -566,6 +579,8 @@ toElm =
         , ( "ReadFileErr", TsDecode.map2 (\name error -> ReadFileErr { name = name, error = error }) (TsDecode.field "name" TsDecode.string) (TsDecode.field "error" TsDecode.string) )
         , ( "WriteFileOk", TsDecode.map (\name -> WriteFileOk { name = name }) (TsDecode.field "name" TsDecode.string) )
         , ( "WriteFileErr", TsDecode.map2 (\name error -> WriteFileErr { name = name, error = error }) (TsDecode.field "name" TsDecode.string) (TsDecode.field "error" TsDecode.string) )
+        , ( "SaveFileOk", TsDecode.map (\name -> SaveFileOk { name = name }) (TsDecode.field "name" (TsDecode.nullable TsDecode.string)) )
+        , ( "SaveFileErr", TsDecode.map (\error -> SaveFileErr { error = error }) (TsDecode.field "error" (TsDecode.nullable TsDecode.string)) )
         ]
 
 

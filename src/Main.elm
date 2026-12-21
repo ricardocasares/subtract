@@ -1101,6 +1101,8 @@ type Msg
     | EditorBlurred
     | KeyRepeated
     | HidePressed
+    | SavePressed
+    | SaveAsPressed
     | RevertPressed
     | ResetPressed
     | ResetReady { code : String, caret : Int }
@@ -1602,6 +1604,29 @@ react msg model =
 
         KeyRepeated ->
             ( model, Cmd.none )
+
+        SavePressed ->
+            ( model, write model.folder model.code )
+
+        SaveAsPressed ->
+            ( model
+            , InteropPorts.fromElm
+                (Interop.SaveFile
+                    (case model.folder of
+                        Mounted mounted ->
+                            { folder = Just mounted.handle
+                            , name =
+                                named mounted.file
+                                    |> Maybe.andThen (String.split "/" >> List.reverse >> List.head)
+                                    |> Maybe.withDefault "shader.wgsl"
+                            , text = model.code
+                            }
+
+                        _ ->
+                            { folder = Nothing, name = "shader.wgsl", text = model.code }
+                    )
+                )
+            )
 
         HidePressed ->
             case model.editor of
@@ -2167,6 +2192,27 @@ react msg model =
 
                     else
                         ( model, Cmd.none )
+
+                _ ->
+                    ( model, Cmd.none )
+
+        GotInterop (Ok (Interop.SaveFileOk { name })) ->
+            case ( name, model.folder ) of
+                ( Just inside, Mounted mounted ) ->
+                    ( { model | folder = Mounted { mounted | files = List.sort (inside :: List.filter ((/=) inside) mounted.files), file = Synced inside } }
+                    , InteropPorts.fromElm (Interop.WriteLocalStorage { key = keys.file, value = Just inside })
+                    )
+
+                _ ->
+                    ( model, Cmd.none )
+
+        GotInterop (Ok (Interop.SaveFileErr { error })) ->
+            case ( error, model.folder ) of
+                ( Just message, Shut ) ->
+                    ( { model | folder = Barred message }, Cmd.none )
+
+                ( Just message, Barred _ ) ->
+                    ( { model | folder = Barred message }, Cmd.none )
 
                 _ ->
                     ( model, Cmd.none )
@@ -2833,6 +2879,8 @@ shortcuts { mod, alt, shift } help =
                     , ( ( mod, [ "F" ] ), "Search the word at the caret: J previous, K next" )
                     , ( ( mod, [ "E" ] ), "Hide or show the editor" )
                     , ( ( mod, [ "P" ] ), "Open a folder, then a shader in it" )
+                    , ( ( mod, [ "S" ] ), "Save the shader to its file" )
+                    , ( ( mod, [ shift, "S" ] ), "Save the shader as a new file" )
                     , ( ( mod, [ "K" ] ), "Show or hide these shortcuts" )
                     , ( ( "Esc", [] ), "Leave search or cursors, cancel Open AI, free ⇥" )
                     , ( ( alt, [ "C" ] ), "Switch to the next camera, with " ++ shift ++ " the previous" )
@@ -3515,6 +3563,12 @@ stroke model =
 
                     ( Dismissed, ( Command, False, "e" ) ) ->
                         once HidePressed
+
+                    ( Dismissed, ( Command, False, "s" ) ) ->
+                        once SavePressed
+
+                    ( Dismissed, ( Command, True, "s" ) ) ->
+                        once SaveAsPressed
 
                     ( Dismissed, ( Command, False, "a" ) ) ->
                         watch CaretMoved

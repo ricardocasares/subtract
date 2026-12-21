@@ -37,6 +37,11 @@ declare global {
       id: string;
       mode: "readwrite";
     }) => Promise<FileSystemDirectoryHandle>;
+    showSaveFilePicker?: (options: {
+      startIn?: FileSystemDirectoryHandle;
+      suggestedName: string;
+      types: { description: string; accept: Record<string, string[]> }[];
+    }) => Promise<FileSystemFileHandle>;
   }
 
   interface FileSystemHandle {
@@ -906,6 +911,40 @@ subscribe(async (msg) => {
         return send({ tag: "WriteFileOk", name });
       } catch (error) {
         return send({ tag: "WriteFileErr", name, error: String(error) });
+      }
+    }
+
+    case "SaveFile": {
+      const folder = msg.data.folder as unknown as Folder | null;
+
+      try {
+        if (!window.showSaveFilePicker) {
+          throw "This browser cannot save files.";
+        }
+
+        const file = await window.showSaveFilePicker({
+          startIn: folder?.handle,
+          suggestedName: msg.data.name,
+          types: [
+            { description: "WGSL shader", accept: { "text/plain": [".wgsl"] } },
+          ],
+        });
+        const writable = await file.createWritable();
+
+        await writable.write(msg.data.text);
+        await writable.close();
+
+        const path = await folder?.handle.resolve(file);
+
+        return send({ tag: "SaveFileOk", name: path ? path.join("/") : null });
+      } catch (error) {
+        return send({
+          tag: "SaveFileErr",
+          error:
+            error instanceof DOMException && error.name === "AbortError"
+              ? null
+              : String(error),
+        });
       }
     }
   }

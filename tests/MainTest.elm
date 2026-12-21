@@ -544,13 +544,13 @@ suite =
             \_ ->
                 start
                     |> ProgramTest.update (Main.Dialed (Time.millisToPosix 81234))
-                    |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Open /remote/1234 on your phone") ]
+                    |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Open /r/1234 on your phone") ]
         , test "a pairing for another code is not kept" <|
             \_ ->
                 start
                     |> ProgramTest.update (Main.Dialed (Time.millisToPosix 81234))
                     |> interop [ ( "tag", Encode.string "AcquireRemoteOk" ), ( "code", Encode.string "9999" ), ( "peer", Encode.null ) ]
-                    |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Open /remote/1234 on your phone") ]
+                    |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Open /r/1234 on your phone") ]
         , test "a paired remote flips the switches 0 to 4" <|
             \_ ->
                 paired
@@ -581,9 +581,9 @@ suite =
             \_ ->
                 paired
                     |> lost
-                    |> ProgramTest.ensureViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Open /remote/1234 on your phone") ]
+                    |> ProgramTest.ensureViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Open /r/1234 on your phone") ]
                     |> refused
-                    |> ProgramTest.ensureViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Open /remote/1234 on your phone") ]
+                    |> ProgramTest.ensureViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Open /r/1234 on your phone") ]
                     |> interop [ ( "tag", Encode.string "AcquireRemoteOk" ), ( "code", Encode.string "1234" ), ( "peer", Encode.null ) ]
                     |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Unpair the phone remote") ]
         , test "a lost remote lets go of its pads" <|
@@ -596,17 +596,17 @@ suite =
             \_ ->
                 opened "Mac" "/1234"
                     |> refused
-                    |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Open /remote/1234 on your phone") ]
+                    |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Open /r/1234 on your phone") ]
         , test "anything but four digits is not a code" <|
             \_ ->
                 Expect.all
                     [ \_ -> opened "Mac" "/123" |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Pair a phone remote") ]
-                    , \_ -> opened "Mac" "/remote/12345" |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Pair a phone remote") ]
+                    , \_ -> opened "Mac" "/r/12345" |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Pair a phone remote") ]
                     ]
                     ()
         , test "a remote opened on a code links without dialing" <|
             \_ ->
-                opened "Mac" "/remote/1234/"
+                opened "Mac" "/r/1234/"
                     |> ProgramTest.ensureViewHas [ Selector.text "Linking" ]
                     |> interop [ ( "tag", Encode.string "AcquireRemoteOk" ), ( "code", Encode.string "1234" ), ( "peer", Encode.null ) ]
                     |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Tap") ]
@@ -632,12 +632,17 @@ suite =
                     , \_ -> parked |> keyed "Clear" |> ProgramTest.expectViewHas [ Selector.text "····" ]
                     ]
                     ()
-        , test "a remote that lost the editor dials again once cleared" <|
+        , test "a linking remote shows its code and nothing to press" <|
             \_ ->
                 linked
                     |> lost
-                    |> keyed "Clear"
-                    |> ProgramTest.expectViewHas [ Selector.text "····" ]
+                    |> ProgramTest.expectView
+                        (Expect.all
+                            [ Query.has [ Selector.text "1234" ]
+                            , Query.has [ Selector.text "Open /1234 on your computer" ]
+                            , Query.findAll [ Selector.tag "button" ] >> Query.count (Expect.equal 0)
+                            ]
+                        )
         , test "a remote that was filming films again once the editor is back" <|
             \_ ->
                 linked
@@ -785,7 +790,7 @@ linked =
 
 phone : ProgramTest Main.Model Main.Msg (Cmd Main.Msg)
 phone =
-    opened "Mac" "/remote"
+    opened "Mac" "/r"
 
 
 keyed : String -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg) -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg)

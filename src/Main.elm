@@ -239,8 +239,8 @@ route url =
             (Parser.oneOf
                 [ Parser.map (Editor Nothing) Parser.top
                 , Parser.map (Just >> Editor) code
-                , Parser.map (Phone Nothing) (Parser.s "remote")
-                , Parser.map (Just >> Phone) (Parser.s "remote" </> code)
+                , Parser.map (Phone Nothing) (Parser.s "r")
+                , Parser.map (Just >> Phone) (Parser.s "r" </> code)
                 ]
             )
             url
@@ -2863,10 +2863,10 @@ pairing link =
                     { label = "Pair a phone remote", wanted = Idle, code = "" }
 
                 Hosting hosted ->
-                    { label = "Open /remote/" ++ hosted ++ " on your phone", wanted = Missing, code = hosted }
+                    { label = "Open /r/" ++ hosted ++ " on your phone", wanted = Missing, code = hosted }
 
                 Paused hosted ->
-                    { label = "Open /remote/" ++ hosted ++ " on your phone", wanted = Missing, code = hosted }
+                    { label = "Open /r/" ++ hosted ++ " on your phone", wanted = Missing, code = hosted }
 
                 Linked _ _ ->
                     { label = "Unpair the phone remote", wanted = Live, code = "" }

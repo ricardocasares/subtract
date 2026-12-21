@@ -53,7 +53,7 @@ Outside macOS, `⌘` is `Ctrl` and `⌥` is `Alt`.
 A phone on the same network can tap the tempo, flip the toggles and feed `// @pad.0`, `// @pad.1` and `// @slider.0` to `// @slider.4`.
 
 1. Press the phone button in the status bar: it shows a four digit code.
-2. Open `/remote` on the phone and enter the code.
+2. Open `/r` on the phone and enter the code.
 
 The camera button on the remote streams the phone's back camera to `// @remote.frame`. The phone only allows it over HTTPS.
 

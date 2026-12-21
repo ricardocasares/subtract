@@ -229,7 +229,7 @@ update navigation msg model =
 
                     else
                         Tuple.mapBoth (\link -> { model | link = link })
-                            (\cmd -> Cmd.batch [ cmd, visit navigation ("/remote/" ++ code) ])
+                            (\cmd -> Cmd.batch [ cmd, visit navigation ("/r/" ++ code) ])
                             (join code)
 
                 Joining _ ->
@@ -254,7 +254,7 @@ update navigation msg model =
                     ( { model | taps = model.taps + 1 }, send model.link (Tap at) )
 
                 _ ->
-                    ( { model | link = Dialing "", camera = Resting }, visit navigation "/remote" )
+                    ( { model | link = Dialing "", camera = Resting }, visit navigation "/r" )
 
         PadTouched pointer { x, y } ->
             let
@@ -456,32 +456,42 @@ view model =
         [ class "dark fixed inset-0 flex touch-none flex-col gap-2.5 bg-[#3b3b3b] font-sans text-white select-none [-webkit-tap-highlight-color:transparent] [-webkit-touch-callout:none]"
         , class "pt-[max(0.75rem,env(safe-area-inset-top))] pr-[max(0.75rem,env(safe-area-inset-right))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))]"
         ]
-        ((case model.link of
-            Linked _ ->
-                [ div [ class "grid min-h-0 flex-1 grid-cols-5 gap-2.5" ]
-                    [ div [ class "col-span-2 grid min-h-0 grid-cols-5 grid-rows-[1fr_auto] gap-1.5 landscape:gap-2.5" ]
-                        (List.map (\number -> fader (Set.member number model.echo.used.sliders) number (Maybe.withDefault 0 (Dict.get number model.sliders))) (List.range 0 4)
-                            ++ List.map (key model) (List.range 0 4)
-                        )
-                    , surface model
+        (case model.link of
+            Joining { code } ->
+                [ div [ class well, class "flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-8 text-center", attribute "role" "status" ]
+                    [ p [ class "text-[11px] leading-relaxed font-medium tracking-[0.08em] text-white/70 uppercase" ] [ text "Linking" ]
+                    , p [ class "animate-pulse font-mono text-4xl tracking-[0.3em] text-[#6effd6] tabular-nums" ] [ text code ]
+                    , p [ class "text-xs text-white/50" ] [ text ("Open /" ++ code ++ " on your computer") ]
                     ]
                 ]
 
             _ ->
-                [ dial model.link, keys model ]
-         )
-            ++ [ case ( model.link, model.camera ) of
-                    ( Linked _, Jammed error ) ->
-                        p [ class "truncate text-center text-xs text-[#f7e300]" ] [ text ("Camera: " ++ error) ]
+                (case model.link of
+                    Linked _ ->
+                        [ div [ class "grid min-h-0 flex-1 grid-cols-5 gap-2.5" ]
+                            [ div [ class "col-span-2 grid min-h-0 grid-cols-5 grid-rows-[1fr_auto] gap-1.5 landscape:gap-2.5" ]
+                                (List.map (\number -> fader (Set.member number model.echo.used.sliders) number (Maybe.withDefault 0 (Dict.get number model.sliders))) (List.range 0 4)
+                                    ++ List.map (key model) (List.range 0 4)
+                                )
+                            , surface model
+                            ]
+                        ]
 
                     _ ->
-                        text ""
-               , div [ class "flex h-14 items-stretch gap-2.5 border-t border-white/30 pt-2.5" ]
-                    [ lens model
-                    , div [ class "flex-1" ] []
-                    , tapper model
-                    ]
-               ]
+                        [ dial model.link, keys model ]
+                )
+                    ++ [ case ( model.link, model.camera ) of
+                            ( Linked _, Jammed error ) ->
+                                p [ class "truncate text-center text-xs text-[#f7e300]" ] [ text ("Camera: " ++ error) ]
+
+                            _ ->
+                                text ""
+                       , div [ class "flex h-14 items-stretch gap-2.5 border-t border-white/30 pt-2.5" ]
+                            [ lens model
+                            , div [ class "flex-1" ] []
+                            , tapper model
+                            ]
+                       ]
         )
 
 
@@ -527,7 +537,7 @@ dial link =
                 ]
 
             _ ->
-                [ p [ class "animate-pulse text-xs tracking-[0.08em] text-[#6effd6] uppercase" ] [ text "Linking" ] ]
+                []
         )
 
 

@@ -3,7 +3,6 @@
 //
 //     import "./UI/elmcn-dialog";
 
-
 export class ElmcnDialog extends HTMLElement {
   #ready = false;
   static observedAttributes = ["open"];
@@ -15,16 +14,16 @@ export class ElmcnDialog extends HTMLElement {
 
   attributeChangedCallback() {
     if (this.#ready) {
-      this.#connected()
+      this.#connected();
     }
   }
 
   #connected() {
-    const dialog = this.querySelector('dialog');
-    const open = this.getAttribute('open') !== null;
+    const dialog = this.querySelector("dialog");
+    const open = this.getAttribute("open") !== null;
     // A non-modal dialog is a popover: in the top layer, with the page behind it usable.
-    const popover = dialog?.hasAttribute('popover') ?? false;
-    const shown = popover ? dialog?.matches(':popover-open') : dialog?.open;
+    const popover = dialog?.hasAttribute("popover") ?? false;
+    const shown = popover ? dialog?.matches(":popover-open") : dialog?.open;
 
     if (dialog && open && !shown) {
       if (popover) dialog.showPopover();
@@ -35,16 +34,21 @@ export class ElmcnDialog extends HTMLElement {
       // panel: a button or input inside also transitions when a click moves
       // focus away from it, and its `transitionend` bubbles up here first.
       const onTransitionEnd = (event: TransitionEvent) => {
-        if (!(event.target instanceof Element) || event.target.parentElement !== dialog) return;
-        dialog.removeEventListener('transitionend', onTransitionEnd);
-        if (this.getAttribute('open') !== null) return;
+        if (
+          !(event.target instanceof Element) ||
+          event.target.parentElement !== dialog
+        )
+          return;
+        dialog.removeEventListener("transitionend", onTransitionEnd);
+        if (this.getAttribute("open") !== null) return;
         if (popover) dialog.hidePopover();
         else dialog.close();
       };
 
-      dialog.addEventListener('transitionend', onTransitionEnd);
+      dialog.addEventListener("transitionend", onTransitionEnd);
     }
   }
 }
 
-if (!customElements.get("elmcn-dialog")) customElements.define("elmcn-dialog", ElmcnDialog);
+if (!customElements.get("elmcn-dialog"))
+  customElements.define("elmcn-dialog", ElmcnDialog);

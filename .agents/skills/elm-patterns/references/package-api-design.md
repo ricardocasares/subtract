@@ -29,7 +29,7 @@ Do not optimize for theoretical generality unless it produces a concrete improve
 - What are the most common operations, and what does the simplest realistic usage look like?
 - What existing packages solve similar problems, and which of their weaknesses should this API avoid?
 
-Write realistic example usage *before* settling on types, and let it shape the API:
+Write realistic example usage _before_ settling on types, and let it shape the API:
 
 ```elm
 result =
@@ -63,7 +63,7 @@ If the benefit cannot be demonstrated with code, prefer the simpler API. Avoid:
 - type parameters without a concrete need
 - generalized configuration layers for hypothetical future requirements
 - custom abstractions over concepts Elm already expresses clearly
-- indirection that only reduces *implementation* duplication while worsening the public API
+- indirection that only reduces _implementation_ duplication while worsening the public API
 
 Internal abstraction is far less concerning than public abstraction. Optimize the public API for users, not implementation cleverness.
 
@@ -71,7 +71,7 @@ Internal abstraction is far less concerning than public abstraction. Optimize th
 
 **Problem:** A function that can only be understood by reading its implementation isn't finished.
 
-**Guideline:** Every public function's docs should explain what it does, the meaning of important arguments, important behavior and edge cases, and — when useful — a representative example of *normal* usage (not an artificial one). Important modules get a module-level example showing several functions working together:
+**Guideline:** Every public function's docs should explain what it does, the meaning of important arguments, important behavior and edge cases, and — when useful — a representative example of _normal_ usage (not an artificial one). Important modules get a module-level example showing several functions working together:
 
 ```elm
 config =
@@ -131,7 +131,7 @@ foldr remove people names
 
 The improvement is not merely stylistic; argument order determines composability.
 
-**Exceptions:** Don't apply this mechanically when there is no obvious primary data structure — `compare : a -> a -> Order` has symmetric arguments. Use semantic judgment, but strongly prefer data-last for operations over package types. (When same-typed arguments are genuinely ambiguous, see *Named arguments* in [basic-patterns.md](basic-patterns.md).)
+**Exceptions:** Don't apply this mechanically when there is no obvious primary data structure — `compare : a -> a -> Order` has symmetric arguments. Use semantic judgment, but strongly prefer data-last for operations over package types. (When same-typed arguments are genuinely ambiguous, see _Named arguments_ in [basic-patterns.md](basic-patterns.md).)
 
 ## Keep constructors private
 
@@ -170,7 +170,7 @@ y : Point -> Float
 
 The implementation can later switch to polar coordinates, add a third dimension, normalize values, cache metadata, or add record fields without changing the public API.
 
-Expose constructors only when users genuinely need to pattern match on all variants as part of the intended API. See also *Opaque types* in [advanced-patterns.md](advanced-patterns.md).
+Expose constructors only when users genuinely need to pattern match on all variants as part of the intended API. See also _Opaque types_ in [advanced-patterns.md](advanced-patterns.md).
 
 ## Opaque types for evolving domain concepts
 
@@ -205,14 +205,14 @@ Short names are fine when already conventional and unambiguous: `map`, `filter`,
 
 **Guideline:** Assume users call functions qualified by module name, and design names so qualified usage reads naturally:
 
-| Good | Bad |
-|---|---|
-| `State.run` | `State.runState` |
-| `Parser.parse` | `Parser.parseParser` |
-| `Config.empty` | `Config.emptyConfig` |
-| `Point.fromXY`, `Point.x` | `Point.pointFromXY`, `Point.pointX` |
+| Good                                 | Bad                                                |
+| ------------------------------------ | -------------------------------------------------- |
+| `State.run`                          | `State.runState`                                   |
+| `Parser.parse`                       | `Parser.parseParser`                               |
+| `Config.empty`                       | `Config.emptyConfig`                               |
+| `Point.fromXY`, `Point.x`            | `Point.pointFromXY`, `Point.pointX`                |
 | `Request.withHeader`, `Request.send` | `Request.withRequestHeader`, `Request.sendRequest` |
-| `Graph.insert`, `Graph.neighbors` | `Graph.insertGraphNode`, `Graph.graphNeighbors` |
+| `Graph.insert`, `Graph.neighbors`    | `Graph.insertGraphNode`, `Graph.graphNeighbors`    |
 
 ## Design for qualified imports
 
@@ -272,37 +272,44 @@ Unless the problem requires otherwise, generated APIs should: start from example
 ## Review checklist
 
 **Use case**
+
 - Is there a clearly defined concrete problem?
 - Can the intended usage be demonstrated with realistic code?
 - Does every major abstraction support that use case?
 
 **Abstraction**
+
 - Is any part of the API more generic than necessary?
 - Can any public abstraction be removed?
 - Does each abstraction demonstrably improve user code?
 
 **Composition**
+
 - Is the primary data structure usually the last argument?
 - Do functions work naturally with `|>`?
 - Do higher-order functions compose without `flip` or adapters?
 
 **Encapsulation**
+
 - Are package-owned domain types opaque where appropriate?
 - Are constructors private unless users need pattern matching?
 - Are internal record representations hidden?
 - Can the representation evolve without forcing unnecessary major releases?
 
 **Naming**
+
 - Are names readable, avoiding unnecessary abbreviations?
 - Do function names avoid repeating the module name?
 - Does qualified usage read naturally?
 
 **Documentation**
+
 - Are important functions documented with examples?
 - Is there a module-level example where useful?
 - Are functions ordered by how users learn the API, under meaningful sections?
 
 **Call sites**
+
 - Does realistic user code look simple?
 - Can a reader identify where functions come from?
 - Are common operations concise without becoming cryptic?
@@ -318,4 +325,4 @@ Don't just flag violations mechanically. For each issue:
 4. Show the resulting call site.
 5. Explain why the proposed design is easier to use or evolve.
 
-Prefer concrete recommendations over abstract style commentary. The `without` → `remove` example under *Put the data structure last* is the model: current signature, the awkward `foldr (flip without) people names`, the improved signature, the clean `foldr remove people names`, and why argument order improves composition.
+Prefer concrete recommendations over abstract style commentary. The `without` → `remove` example under _Put the data structure last_ is the model: current signature, the awkward `foldr (flip without) people names`, the improved signature, the clean `foldr remove people names`, and why argument order improves composition.

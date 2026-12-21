@@ -76,7 +76,7 @@ validateName name =
 
 This is how `NoRedInk/elm-json-decode-pipeline` and validation packages (`elm-verify`, `elm-validator-pipeline`) work.
 
-**Caveat:** The pipeline applies arguments *positionally*. With several same-typed fields (`name`, `email` both `String`), swapping two steps still compiles but fills the wrong fields. Keep step order aligned with the record definition, or use distinct wrapper types.
+**Caveat:** The pipeline applies arguments _positionally_. With several same-typed fields (`name`, `email` both `String`), swapping two steps still compiles but fills the wrong fields. Keep step order aligned with the record definition, or use distinct wrapper types.
 
 Source: [Pipeline builder](https://sporto.github.io/elm-patterns/advanced/pipeline-builder.html)
 
@@ -128,7 +128,7 @@ Source: [Opaque types for enforcing invariants](https://sporto.github.io/elm-pat
 
 ## Combinators
 
-**Pattern:** Design functions that combine values of a type into another value of the *same* type, so small parts compose into arbitrarily large structures:
+**Pattern:** Design functions that combine values of a type into another value of the _same_ type, so small parts compose into arbitrarily large structures:
 
 ```elm
 and : Filter -> Filter -> Filter   -- (a AND (b OR c)) keeps composing

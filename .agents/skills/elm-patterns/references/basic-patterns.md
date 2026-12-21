@@ -23,7 +23,7 @@ Source: [Type blindness](https://sporto.github.io/elm-patterns/basic/type-blindn
 
 ## Minimize boolean usage
 
-**Problem:** Booleans hide intent (boolean *ambiguity*) and discard information the compiler could use (boolean *blindness*).
+**Problem:** Booleans hide intent (boolean _ambiguity_) and discard information the compiler could use (boolean _blindness_).
 
 - Ambiguity: `bookFlight "ELM" True` — what does `True` mean at the call site?
 - Blindness: `if isValid formData then submitForm formData else ...` — the `Bool` proves nothing; the compiler won't complain if the branches are swapped, and `submitForm` still receives unvalidated data.
@@ -195,7 +195,7 @@ Source: [The builder pattern](https://sporto.github.io/elm-patterns/basic/builde
 
 ## Arguments list
 
-**Problem:** Same configuration need as the builder pattern, when *all* settings are optional.
+**Problem:** Same configuration need as the builder pattern, when _all_ settings are optional.
 
 **Pattern:** Expose functions that each return a common (ideally opaque) type, and take a `List` of them — the style of `elm/html`, `elm/svg`, `elm-css`, and `elm-ui`:
 

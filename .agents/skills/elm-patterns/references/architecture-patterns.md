@@ -158,7 +158,7 @@ update : Msg -> Model -> ( Model, Cmd Msg, List Action )
 
 Any module in the chain appends actions; parents pass them upward; the root `update` folds over the list and executes them.
 
-Tips: mimic `Cmd.batch` with an `Actions.batch`; if an action must send a message *back* to its origin (e.g. a selection dialog), parameterize it (`Action msg`) and provide `Actions.map` analogous to `Html.map`.
+Tips: mimic `Cmd.batch` with an `Actions.batch`; if an action must send a message _back_ to its origin (e.g. a selection dialog), parameterize it (`Action msg`) and provide `Actions.map` analogous to `Html.map`.
 
 Source: [Global actions](https://sporto.github.io/elm-patterns/architecture/global-actions.html)
 

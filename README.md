@@ -19,9 +19,9 @@ Comments in the shader feed its uniforms and textures:
 | `// @tab.volume`, `// @tab.bands` | Audio of a shared tab                                            |
 | `// @bpm`                         | Tempo, 128 until tapped with `⌥T` or the status bar button       |
 | `// @beat`                        | Position in the current beat, 0 to 1, starting again on each tap |
-| `// @1` to `// @9`                | Switches, 1 when on and 0 when off, flipped with `⌥1` to `⌥9`    |
-| `// @pad1` to `// @pad4`          | Fingers on the remote's pad, x and y from 0 to 1, then 1 if held |
-| `// @slider1` to `// @slider4`    | Sliders of the remote, 0 to 1                                    |
+| `// @0` to `// @9`                | Switches, 1 when on and 0 when off, flipped with `⌥0` to `⌥9`    |
+| `// @padA0` to `// @padB4`        | Five banks of the remote's pads A and B, x, y, then 1 if held    |
+| `// @slider0` to `// @slider9`    | Sliders of the remote, 0 to 1                                    |
 | `// @cam.frame`                   | Camera texture                                                   |
 | `// @tab.frame`                   | Shared tab texture                                               |
 | `// @remote.frame`                | Camera texture of the remote, started with its camera button     |
@@ -44,14 +44,13 @@ Comments in the shader feed its uniforms and textures:
 | `⌥T`         | Tap the beat to set `// @bpm`                                                    |
 | `⌥-` / `⌥=`  | Step the tapped tempo by 1 BPM                                                   |
 | `⌥R`         | Go back to the last rendered code                                                |
-| `⌥1` to `⌥9` | Switch `// @1` to `// @9` on or off                                              |
-| `⌥0`         | Invert the nine switches                                                         |
+| `⌥0` to `⌥9` | Switch `// @0` to `// @9` on or off                                              |
 
 Outside macOS, `⌘` is `Ctrl` and `⌥` is `Alt`.
 
 ## Remote
 
-A phone on the same network can tap the tempo, flip the switches and feed `// @pad1` to `// @pad4` and `// @slider1` to `// @slider4`.
+A phone on the same network can tap the tempo, flip the switches and feed `// @padA0` to `// @padB4` and `// @slider0` to `// @slider9`.
 
 1. Press the phone button in the status bar: it shows a four digit code.
 2. Open `/remote` on the phone and enter the code.

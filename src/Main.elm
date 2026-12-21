@@ -69,7 +69,7 @@ type alias Model =
     , switches : Set.Set Int
     , page : Page
     , link : Link
-    , pads : Dict.Dict Int Remote.Touch
+    , pads : Dict.Dict ( Int, Int ) Remote.Touch
     , sliders : Dict.Dict Int Float
     , trap : Trap
     , platform : Interop.Platform
@@ -287,6 +287,8 @@ shader =
     """// A glass prism over a halftone of your camera. It follows the mouse, and the
 // microphone drives its size, its glow and the discs behind it. The glow also
 // flashes on the beat you tap, and the colors change every four beats.
+// A phone remote moves and turns the prism and the discs with its pads, and
+// its sliders set the dots, the color split, the glow and the hue.
 
 // The comment after each field or binding says what feeds it.
 struct Uniforms {
@@ -299,15 +301,30 @@ struct Uniforms {
     bpm: f32,          // @bpm
     mirrorX: f32,      // @1
     mirrorY: f32,      // @2
+    grain: f32,        // @slider0
+    split: f32,        // @slider1
+    glare: f32,        // @slider2
+    hue: f32,          // @slider9
+    nudge: vec2f,      // @padA0
+    spin: vec2f,       // @padA1
+    discs: vec2f,      // @padB2
+    reach: vec2f,      // @padB4
 }
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var cam: texture_external; // @cam.frame
 @group(0) @binding(2) var bilinear: sampler;     // @sampler
 
-// Start at the screen center until the mouse moves.
+// How far a pad is from its center, with y going down like the screen.
+fn pad(touch: vec2f) -> vec2f {
+    return vec2f(touch.x - 0.5, 0.5 - touch.y);
+}
+
+// Start at the screen center until the mouse moves. Pad A on bank 0 moves it
+// further.
 fn prismCenter() -> vec2f {
-    return select(u.mouse, 0.5 * u.resolution, all(u.mouse == vec2f(0)));
+    let pointer = select(u.mouse, 0.5 * u.resolution, all(u.mouse == vec2f(0)));
+    return pointer + pad(u.nudge) * u.resolution;
 }
 
 // The flat values are the same for every pixel, so the vertex shader
@@ -324,12 +341,13 @@ struct VertexOutput {
 @vertex
 fn vertex(@builtin(vertex_index) i: u32) -> VertexOutput {
     let corner = vec2f(f32((i << 1) & 2), f32(i & 2));
-    // A new random pastel every four beats.
+    // A new random pastel every four beats, shifted by slider 9.
     let interval = floor(u.time * u.bpm / 240.0);
-    let hue = fract(sin(interval * 127.1 + 311.7) * 43758.5453);
+    let hue = fract(sin(interval * 127.1 + 311.7) * 43758.5453) + u.hue;
     let pastel = 0.8 + 0.2 * cos(hue * 6.283185 + vec3f(0, 2.0944, 4.1888));
-    // Face the viewer at the center, then turn with the mouse.
-    let pointer = prismCenter() / u.resolution - 0.5;
+    // Face the viewer at the center, then turn with the mouse and with pad A
+    // on bank 1.
+    let pointer = prismCenter() / u.resolution - 0.5 + pad(u.spin);
     let angle = pointer * vec2f(6.283185, 3.141593);
     let rotation = vec4f(sin(angle), cos(angle));
     // Bass brings the prism closer, and it moves back as the bass fades.
@@ -375,19 +393,24 @@ fn brightness(pixel: vec2f) -> f32 {
 fn scene(pixel: vec2f, pastel: vec3f) -> vec3f {
     // The dark parts of the camera stand out as the person.
     let person = smoothstep(0.35, 0.45, brightness(pixel));
-    let point = (pixel - prismCenter()) / u.resolution.y;
-    // The louder the sound, the wider the orbit.
-    let spread = 0.405 + 2.25 * u.volume;
-    let c = circle(point, orbit(u.time, spread), u.bands.x);
-    let m = circle(point, orbit(u.time + 2.0944, spread), u.bands.y);
-    let y = circle(point, orbit(u.time + 4.1888, spread), u.bands.z);
+    // Pad B on bank 2 moves the discs away from the prism.
+    let point = (pixel - prismCenter() - pad(u.discs) * u.resolution) / u.resolution.y;
+    // The louder the sound, the wider the orbit. Pad B on bank 4 widens it
+    // with x and grows the discs with y.
+    let spread = max(0.405 + 2.25 * u.volume + 0.8 * (u.reach.x - 0.5), 0);
+    let grow = u.reach.y - 0.5;
+    let c = circle(point, orbit(u.time, spread), u.bands.x + grow);
+    let m = circle(point, orbit(u.time + 2.0944, spread), u.bands.y + grow);
+    let y = circle(point, orbit(u.time + 4.1888, spread), u.bands.z + grow);
 
     // Each disc has its own tint, and they multiply where they overlap.
     let ink = mix(vec3f(1), pastel, c) * mix(vec3f(1), pastel.yzx, m) * mix(vec3f(1), pastel.zxy, y);
     let paper = max(person, max(c, max(m, y)));
     // One dot for every 12 pixel cell, sized by the camera at its center.
-    let cell = floor(pixel / 12) * 12 + 6;
-    let dots = person * step(length(pixel - cell), 6 * sqrt(abs(paper - brightness(cell))));
+    // Slider 0 grows the cells up to 48 pixels.
+    let size = mix(12.0, 48.0, u.grain);
+    let cell = floor(pixel / size) * size + 0.5 * size;
+    let dots = person * step(length(pixel - cell), 0.5 * size * sqrt(abs(paper - brightness(cell))));
     // Subtract the dots from the paper.
     return ink * abs(paper - dots);
 }
@@ -444,8 +467,9 @@ fn fragment(input: VertexOutput) -> @location(0) vec4f {
     // Rays that miss the prism get a halo that fades with the distance to it.
     let slope = length(normal.xy * rear.z - rear.xy * normal.z);
     let gap = (front - back) * max(abs(normal.z * rear.z), 0.00001) / max(slope, 0.0001);
-    // The glow flashes on every beat and fades until the next.
-    let glow = pastel.zxy * (0.65 + 0.55 * u.volume + 0.6 * exp(-4 * u.beat));
+    // The glow flashes on every beat and fades until the next. Slider 2 makes
+    // it up to four times stronger.
+    let glow = pastel.zxy * (1 + 3 * u.glare) * (0.65 + 0.55 * u.volume + 0.6 * exp(-4 * u.beat));
     if (front >= back) {
         let halo = 0.32 * exp(-22 * gap) + 0.7 * exp(-125 * gap);
         return vec4f(scene(position.xy, pastel) + glow * halo, 1);
@@ -483,7 +507,8 @@ fn fragment(input: VertexOutput) -> @location(0) vec4f {
     let offset = (inside.xy * travel + outgoing.xy * 0.16) / input.depthScale;
     let pixel = position.xy + offset * u.resolution.y;
     // Red, green and blue bend by different amounts, which splits the colors.
-    let dispersion = offset * (0.018 * u.resolution.y);
+    // Slider 1 splits them up to seven times further.
+    let dispersion = offset * (0.018 * (1 + 6 * u.split) * u.resolution.y);
     let glass = vec3f(scene(pixel - dispersion, pastel).r, scene(pixel, pastel).g, scene(pixel + dispersion, pastel).b);
 
     // Glass reflects more at grazing angles.
@@ -799,6 +824,33 @@ render code pipeline =
     { code = code, pipeline = pipeline, uniforms = Uniform.parse code, bindings = Uniform.bindings code }
 
 
+controls : Gpu -> Remote.Used
+controls gpu =
+    List.foldl
+        (\{ source } used ->
+            case source of
+                Uniform.Switch number ->
+                    { used | switches = Set.insert number used.switches }
+
+                Uniform.Slider number ->
+                    { used | sliders = Set.insert number used.sliders }
+
+                Uniform.Pad pad bank ->
+                    { used | pads = Set.insert ( pad, bank ) used.pads }
+
+                _ ->
+                    used
+        )
+        { switches = Set.empty, sliders = Set.empty, pads = Set.empty }
+        (case gpu of
+            Acquired { rendered } ->
+                Maybe.withDefault [] (Maybe.map .uniforms rendered)
+
+            _ ->
+                []
+        )
+
+
 bind : Model -> List Uniform.Binding -> Maybe { cams : List { binding : Int, cam : Interop.Cam }, tabs : List { binding : Int, tab : Interop.Tab }, peers : List { binding : Int, peer : Interop.Peer }, samplers : List Int }
 bind model =
     List.foldr
@@ -858,7 +910,6 @@ type Msg
     | Nudged Int
     | Faded Int
     | Switched Int
-    | Inverted
     | TrapReleased
     | EditorBlurred
     | KeyRepeated
@@ -906,7 +957,7 @@ update msg model =
             in
             case moved.link of
                 Linked peer _ ->
-                    if moved.tap.bpm /= model.tap.bpm || moved.switches /= model.switches then
+                    if moved.tap.bpm /= model.tap.bpm || moved.switches /= model.switches || controls moved.gpu /= controls model.gpu then
                         ( moved, Cmd.batch [ cmd, mirror peer moved ] )
 
                     else
@@ -918,7 +969,7 @@ update msg model =
 
 mirror : Interop.Peer -> Model -> Cmd Msg
 mirror peer model =
-    InteropPorts.fromElm (Interop.SendRemote { peer = peer, text = Remote.echo { bpm = model.tap.bpm, switches = model.switches } })
+    InteropPorts.fromElm (Interop.SendRemote { peer = peer, text = Remote.echo { bpm = model.tap.bpm, switches = model.switches, used = controls model.gpu } })
 
 
 react : Msg -> Model -> ( Model, Cmd Msg )
@@ -1257,9 +1308,9 @@ react msg model =
                                                                     0
                                                                 ]
 
-                                                        Uniform.Pad number ->
+                                                        Uniform.Pad pad bank ->
                                                             Just
-                                                                (case Dict.get number model.pads of
+                                                                (case Dict.get ( pad, bank ) model.pads of
                                                                     Just { x, y, held } ->
                                                                         [ x
                                                                         , y
@@ -1344,9 +1395,6 @@ react msg model =
               }
             , Cmd.none
             )
-
-        Inverted ->
-            ( { model | switches = Set.diff (Set.fromList (List.range 1 9)) model.switches }, Cmd.none )
 
         TrapReleased ->
             ( { model | trap = Released }, Cmd.none )
@@ -1762,11 +1810,8 @@ react msg model =
                 ( Linked _ _, Just (Remote.Flip number) ) ->
                     react (Switched number) model
 
-                ( Linked _ _, Just Remote.Invert ) ->
-                    react Inverted model
-
-                ( Linked _ _, Just (Remote.Press pad touch) ) ->
-                    ( { model | pads = Dict.insert pad touch model.pads }, Cmd.none )
+                ( Linked _ _, Just (Remote.Press pad bank touch) ) ->
+                    ( { model | pads = Dict.insert ( pad, bank ) touch model.pads }, Cmd.none )
 
                 ( Linked _ _, Just (Remote.Slide slider value) ) ->
                     ( { model | sliders = Dict.insert slider value model.sliders }, Cmd.none )
@@ -2296,7 +2341,7 @@ switchboard switches =
                     ]
                     [ text (String.fromInt number) ]
             )
-            (List.range 1 9)
+            (List.range 0 9)
         )
 
 
@@ -2332,8 +2377,7 @@ shortcuts { mod, alt, shift } help =
                     , ( ( alt, [ "- =" ] ), "Step the tempo down or up" )
                     , ( ( alt, [ "[ ]" ] ), "Fade the editor's backdrop out or in" )
                     , ( ( alt, [ "R" ] ), "Go back to the last rendered code" )
-                    , ( ( alt, [ "1 – 9" ] ), "Switch // @1 to // @9 on or off" )
-                    , ( ( alt, [ "0" ] ), "Invert the nine switches" )
+                    , ( ( alt, [ "0 – 9" ] ), "Switch // @0 to // @9 on or off" )
                     ]
                 )
             ]
@@ -2896,9 +2940,6 @@ stroke model =
 
                     ( Dismissed, ( Option, False, "KeyR" ) ) ->
                         once RevertPressed
-
-                    ( Dismissed, ( Option, False, "Digit0" ) ) ->
-                        once Inverted
 
                     ( Dismissed, ( Plain, _, "tab" ) ) ->
                         case model.trap of

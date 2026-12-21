@@ -26,7 +26,7 @@ type Source
     | Bpm
     | Beat
     | Switch Int
-    | Pad Int
+    | Pad Int Int
     | Slider Int
 
 
@@ -210,7 +210,7 @@ size found =
         Switch _ ->
             1
 
-        Pad _ ->
+        Pad _ _ ->
             2
 
         Slider _ ->
@@ -249,34 +249,38 @@ source word =
 
         _ ->
             if String.startsWith "@pad" word then
-                Maybe.map Pad (slot (String.dropLeft 4 word))
+                case String.toList (String.dropLeft 4 word) of
+                    [ 'A', bank ] ->
+                        Maybe.map (Pad 0) (slot 5 (String.fromChar bank))
+
+                    [ 'B', bank ] ->
+                        Maybe.map (Pad 1) (slot 5 (String.fromChar bank))
+
+                    _ ->
+                        Nothing
 
             else if String.startsWith "@slider" word then
-                Maybe.map Slider (slot (String.dropLeft 7 word))
+                Maybe.map Slider (slot 10 (String.dropLeft 7 word))
 
             else if String.startsWith "@" word && String.length word == 2 then
-                String.toInt (String.dropLeft 1 word)
-                    |> Maybe.andThen
-                        (\number ->
-                            if number > 0 then
-                                Just (Switch number)
-
-                            else
-                                Nothing
-                        )
+                Maybe.map Switch (slot 10 (String.dropLeft 1 word))
 
             else
                 Nothing
 
 
-slot : String -> Maybe Int
-slot digits =
-    String.toInt digits
-        |> Maybe.andThen
-            (\number ->
-                if number >= 1 && number <= 4 then
-                    Just number
+slot : Int -> String -> Maybe Int
+slot count digits =
+    if String.all Char.isDigit digits then
+        String.toInt digits
+            |> Maybe.andThen
+                (\number ->
+                    if number < count then
+                        Just number
 
-                else
-                    Nothing
-            )
+                    else
+                        Nothing
+                )
+
+    else
+        Nothing

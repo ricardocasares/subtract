@@ -1,4 +1,4 @@
-module Remote exposing (Camera, Echo, Link, Model, Msg(..), Signal(..), Touch, decode, echo, encode, init, update, view)
+module Remote exposing (Camera, Deck(..), Echo, Link, Model, Msg(..), Signal(..), Touch, Used, decode, echo, encode, init, update, view)
 
 import Dict exposing (Dict)
 import Html exposing (Html, button, div, p, span, text)
@@ -20,8 +20,7 @@ import Set exposing (Set)
 type Signal
     = Tap Float
     | Flip Int
-    | Invert
-    | Press Int Touch
+    | Press Int Int Touch
     | Slide Int Float
     | CameraOn
     | CameraOff
@@ -32,7 +31,11 @@ type alias Touch =
 
 
 type alias Echo =
-    { bpm : Float, switches : Set Int }
+    { bpm : Float, switches : Set Int, used : Used }
+
+
+type alias Used =
+    { switches : Set Int, sliders : Set Int, pads : Set ( Int, Int ) }
 
 
 encode : Signal -> String
@@ -46,11 +49,8 @@ encode signal =
                 Flip number ->
                     [ ( "tag", Encode.string "Flip" ), ( "number", Encode.int number ) ]
 
-                Invert ->
-                    [ ( "tag", Encode.string "Invert" ) ]
-
-                Press pad { x, y, held } ->
-                    [ ( "tag", Encode.string "Press" ), ( "pad", Encode.int pad ), ( "x", Encode.float x ), ( "y", Encode.float y ), ( "held", Encode.bool held ) ]
+                Press pad number { x, y, held } ->
+                    [ ( "tag", Encode.string "Press" ), ( "pad", Encode.int pad ), ( "bank", Encode.int number ), ( "x", Encode.float x ), ( "y", Encode.float y ), ( "held", Encode.bool held ) ]
 
                 Slide slider value ->
                     [ ( "tag", Encode.string "Slide" ), ( "slider", Encode.int slider ), ( "value", Encode.float value ) ]
@@ -77,12 +77,10 @@ decode =
                         "Flip" ->
                             Decode.map Flip (Decode.field "number" Decode.int)
 
-                        "Invert" ->
-                            Decode.succeed Invert
-
                         "Press" ->
-                            Decode.map2 Press
+                            Decode.map3 Press
                                 (Decode.field "pad" Decode.int)
+                                (Decode.field "bank" Decode.int)
                                 (Decode.map3 (\x y held -> { x = x, y = y, held = held }) (Decode.field "x" Decode.float) (Decode.field "y" Decode.float) (Decode.field "held" Decode.bool))
 
                         "Slide" ->
@@ -102,16 +100,39 @@ decode =
 
 
 echo : Echo -> String
-echo { bpm, switches } =
-    Encode.encode 0 (Encode.object [ ( "bpm", Encode.float bpm ), ( "switches", Encode.set Encode.int switches ) ])
+echo { bpm, switches, used } =
+    Encode.encode 0
+        (Encode.object
+            [ ( "bpm", Encode.float bpm )
+            , ( "switches", Encode.set Encode.int switches )
+            , ( "used"
+              , Encode.object
+                    [ ( "switches", Encode.set Encode.int used.switches )
+                    , ( "sliders", Encode.set Encode.int used.sliders )
+                    , ( "pads", Encode.set (\( pad, number ) -> Encode.object [ ( "pad", Encode.int pad ), ( "bank", Encode.int number ) ]) used.pads )
+                    ]
+              )
+            ]
+        )
 
 
 heard : String -> Maybe Echo
 heard =
+    let
+        numbers =
+            Decode.map Set.fromList (Decode.list Decode.int)
+    in
     Decode.decodeString
-        (Decode.map2 Echo
+        (Decode.map3 Echo
             (Decode.field "bpm" Decode.float)
-            (Decode.field "switches" (Decode.map Set.fromList (Decode.list Decode.int)))
+            (Decode.field "switches" numbers)
+            (Decode.field "used"
+                (Decode.map3 Used
+                    (Decode.field "switches" numbers)
+                    (Decode.field "sliders" numbers)
+                    (Decode.field "pads" (Decode.map Set.fromList (Decode.list (Decode.map2 Tuple.pair (Decode.field "pad" Decode.int) (Decode.field "bank" Decode.int)))))
+                )
+            )
         )
         >> Result.toMaybe
 
@@ -125,8 +146,9 @@ type alias Model =
     , camera : Camera
     , echo : Echo
     , taps : Int
-    , fingers : Dict Int Int
-    , pads : Dict Int Touch
+    , deck : Deck
+    , banks : Dict Int Int
+    , pads : Dict ( Int, Int ) Touch
     , sliders : Dict Int Float
     }
 
@@ -135,6 +157,11 @@ type Link
     = Dialing { digits : String, error : Maybe String }
     | Joining
     | Linked Interop.Peer
+
+
+type Deck
+    = Sliders
+    | Pads
 
 
 type Camera
@@ -148,9 +175,10 @@ init : Model
 init =
     { link = Dialing { digits = "", error = Nothing }
     , camera = Resting
-    , echo = { bpm = 128, switches = Set.empty }
+    , echo = { bpm = 128, switches = Set.empty, used = { switches = Set.empty, sliders = Set.empty, pads = Set.empty } }
     , taps = 0
-    , fingers = Dict.empty
+    , deck = Sliders
+    , banks = Dict.empty
     , pads = Dict.empty
     , sliders = Dict.empty
     }
@@ -163,7 +191,9 @@ init =
 type Msg
     = KeyPressed Int
     | TapPressed Float
-    | PadTouched { pointer : Int, x : Float, y : Float }
+    | DeckPressed Deck
+    | BankPressed Int Int
+    | PadTouched Int { x : Float, y : Float }
     | PadReleased Int
     | SliderMoved Int Float
     | CameraPressed
@@ -190,15 +220,11 @@ update msg model =
                     ( model, Cmd.none )
 
                 Linked _ ->
-                    ( model
-                    , send model.link
-                        (if number == 0 then
-                            Invert
+                    if Set.member number model.echo.used.switches then
+                        ( model, send model.link (Flip number) )
 
-                         else
-                            Flip number
-                        )
-                    )
+                    else
+                        ( model, Cmd.none )
 
         TapPressed at ->
             case model.link of
@@ -211,45 +237,63 @@ update msg model =
                 Linked _ ->
                     ( { model | taps = model.taps + 1 }, send model.link (Tap at) )
 
-        PadTouched { pointer, x, y } ->
+        DeckPressed shown ->
+            ( { model | deck = shown }, Cmd.none )
+
+        BankPressed pad number ->
             let
-                pad =
-                    case Dict.get pointer model.fingers of
-                        Just taken ->
-                            Just taken
-
-                        Nothing ->
-                            List.head (List.filter (\number -> not (List.member number (Dict.values model.fingers))) (List.range 1 4))
+                old =
+                    bank pad model
             in
-            case pad of
-                Just number ->
-                    let
-                        touch =
-                            { x = x, y = y, held = True }
-                    in
-                    ( { model | fingers = Dict.insert pointer number model.fingers, pads = Dict.insert number touch model.pads }
-                    , send model.link (Press number touch)
-                    )
-
-                Nothing ->
+            case ( Set.member ( pad, number ) model.echo.used.pads, Maybe.map (\touch -> ( touch.held, { touch | held = False } )) (Dict.get ( pad, old ) model.pads) ) of
+                ( False, _ ) ->
                     ( model, Cmd.none )
 
-        PadReleased pointer ->
-            case Dict.get pointer model.fingers |> Maybe.andThen (\number -> Maybe.map (Tuple.pair number) (Dict.get number model.pads)) of
-                Just ( number, touch ) ->
+                ( True, Just ( True, lifted ) ) ->
+                    ( { model | banks = Dict.insert pad number model.banks, pads = Dict.insert ( pad, old ) lifted model.pads }
+                    , send model.link (Press pad old lifted)
+                    )
+
+                _ ->
+                    ( { model | banks = Dict.insert pad number model.banks }, Cmd.none )
+
+        PadTouched pad { x, y } ->
+            let
+                number =
+                    bank pad model
+            in
+            if Set.member ( pad, number ) model.echo.used.pads then
+                let
+                    touch =
+                        { x = x, y = y, held = True }
+                in
+                ( { model | pads = Dict.insert ( pad, number ) touch model.pads }, send model.link (Press pad number touch) )
+
+            else
+                ( model, Cmd.none )
+
+        PadReleased pad ->
+            let
+                number =
+                    bank pad model
+            in
+            case Dict.get ( pad, number ) model.pads of
+                Just touch ->
                     let
                         lifted =
                             { touch | held = False }
                     in
-                    ( { model | fingers = Dict.remove pointer model.fingers, pads = Dict.insert number lifted model.pads }
-                    , send model.link (Press number lifted)
-                    )
+                    ( { model | pads = Dict.insert ( pad, number ) lifted model.pads }, send model.link (Press pad number lifted) )
 
                 Nothing ->
                     ( model, Cmd.none )
 
         SliderMoved number value ->
-            ( { model | sliders = Dict.insert number value model.sliders }, send model.link (Slide number value) )
+            if Set.member number model.echo.used.sliders then
+                ( { model | sliders = Dict.insert number value model.sliders }, send model.link (Slide number value) )
+
+            else
+                ( model, Cmd.none )
 
         CameraPressed ->
             case ( model.link, model.camera ) of
@@ -328,6 +372,23 @@ send link signal =
             Cmd.none
 
 
+bank : Int -> Model -> Int
+bank pad model =
+    let
+        chosen =
+            Maybe.withDefault 0 (Dict.get pad model.banks)
+    in
+    if Set.member ( pad, chosen ) model.echo.used.pads then
+        chosen
+
+    else
+        Set.toList model.echo.used.pads
+            |> List.filter (\( owner, _ ) -> owner == pad)
+            |> List.head
+            |> Maybe.map Tuple.second
+            |> Maybe.withDefault chosen
+
+
 
 -- VIEW
 
@@ -335,182 +396,235 @@ send link signal =
 view : Model -> Html Msg
 view model =
     div
-        [ class "dark fixed inset-0 grid touch-none gap-2.5 bg-[#0b0b0c] font-sans text-white select-none [-webkit-tap-highlight-color:transparent] [-webkit-touch-callout:none]"
+        [ class "dark fixed inset-0 flex touch-none flex-col gap-2.5 bg-[#3b3b3b] font-sans text-white select-none [-webkit-tap-highlight-color:transparent] [-webkit-touch-callout:none]"
         , class "pt-[max(0.75rem,env(safe-area-inset-top))] pr-[max(0.75rem,env(safe-area-inset-right))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))]"
-        , class "grid-rows-[auto_minmax(0,1fr)_24dvh_auto_auto] [grid-template-areas:'head'_'pad'_'faders'_'keys'_'tap']"
-        , class "landscape:grid-cols-[minmax(0,1fr)_22dvw_34dvw] landscape:grid-rows-[auto_auto_minmax(0,1fr)] landscape:[grid-template-areas:'pad_faders_head'_'pad_faders_keys'_'pad_faders_tap']"
         ]
-        [ head model
-        , surface model
-        , div [ class "grid grid-cols-4 gap-2.5 [grid-area:faders]" ]
-            (List.map (\number -> fader number (Maybe.withDefault 0 (Dict.get number model.sliders))) (List.range 1 4))
-        , div [ class "grid grid-cols-5 gap-2 [grid-area:keys]" ]
-            (List.map (key model) (List.range 1 9 ++ [ 0 ]))
-        , tapper model
-        ]
+        ((case ( model.link, model.deck ) of
+            ( Linked _, Pads ) ->
+                [ div [ class "grid min-h-0 flex-1 grid-cols-1 gap-2.5 landscape:grid-cols-2" ] (List.map (surface model) [ 0, 1 ]) ]
+
+            ( Linked _, Sliders ) ->
+                [ div [ class "grid min-h-0 flex-1 grid-cols-10 gap-1.5 landscape:gap-2.5" ]
+                    (List.map (\number -> fader (Set.member number model.echo.used.sliders) number (Maybe.withDefault 0 (Dict.get number model.sliders))) (List.range 0 9))
+                , keys model
+                ]
+
+            _ ->
+                [ dial model.link, keys model ]
+         )
+            ++ [ case ( model.link, model.camera ) of
+                    ( Linked _, Jammed error ) ->
+                        p [ class "truncate text-center text-xs text-[#f7e300]" ] [ text ("Camera: " ++ error) ]
+
+                    _ ->
+                        text ""
+               , div [ class "flex h-14 items-stretch gap-2.5 border-t border-white/30 pt-2.5" ]
+                    [ decks model
+                    , lens model
+                    , div [ class "flex-1" ] []
+                    , tapper model
+                    ]
+               ]
+        )
 
 
 legend : String
 legend =
-    "text-[9px] font-medium tracking-[0.22em] text-white/35 uppercase"
+    "text-[9px] font-medium tracking-[0.08em] text-white/70 uppercase"
 
 
-head : Model -> Html Msg
-head model =
-    div [ class "flex h-10 items-center gap-2 pl-1 [grid-area:head]" ]
-        [ div [ class "flex min-w-0 flex-1 items-center gap-2" ]
-            [ span
-                [ class "size-1.5 rounded-full"
-                , class
-                    (case model.link of
-                        Linked _ ->
-                            "bg-[#ff9e64] shadow-[0_0_8px_#ff9e64]"
+well : String
+well =
+    "rounded-xs border border-[#1c1c1c] bg-[#2a2a2a]"
 
-                        Joining ->
-                            "animate-pulse bg-[#ff9e64]"
 
-                        Dialing _ ->
-                            "bg-white/15"
-                    )
+plate : Bool -> String
+plate lit =
+    if lit then
+        "border-[#f7e300] border-b-4 border-b-[#a89b00] bg-[#f7e300] text-black"
+
+    else
+        "border-[#1c1c1c] bg-[#2a2a2a] text-white/85"
+
+
+dial : Link -> Html msg
+dial link =
+    div [ class well, class "flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-8 text-center", attribute "role" "status" ]
+        (case link of
+            Dialing { digits, error } ->
+                [ p [ class "text-[11px] leading-relaxed font-medium tracking-[0.08em] text-white/70 uppercase" ] [ text "Enter the code shown on your computer" ]
+                , p [ class "font-mono text-4xl tracking-[0.3em] text-[#6effd6] tabular-nums" ] [ text (String.padRight 4 '·' digits) ]
+                , p [ class "min-h-4 text-xs text-[#f7e300]" ] [ text (Maybe.withDefault "" error) ]
                 ]
-                []
-            , span [ class "truncate text-[11px] font-semibold tracking-[0.22em] text-white/80 uppercase" ] [ text "Subtract" ]
-            , span [ class legend, class "landscape:hidden" ] [ text "Remote" ]
-            ]
-        , lens model
-        , div
-            [ class "flex h-9 min-w-24 items-center justify-end gap-2 rounded-md border border-white/10 bg-black px-3 font-mono shadow-[inset_0_1px_6px_rgb(0_0_0/0.9)]"
-            , attribute "role" "status"
-            ]
-            (case model.link of
-                Dialing { digits } ->
-                    [ span [ class legend ] [ text "Code" ]
-                    , span [ class "text-lg tracking-[0.2em] text-[#ff9e64] tabular-nums" ] [ text (String.padRight 4 '·' digits) ]
-                    ]
 
-                Joining ->
-                    [ span [ class "animate-pulse text-xs tracking-[0.22em] text-[#ff9e64] uppercase" ] [ text "Linking" ] ]
+            _ ->
+                [ p [ class "animate-pulse text-xs tracking-[0.08em] text-[#6effd6] uppercase" ] [ text "Linking" ] ]
+        )
 
-                Linked _ ->
-                    [ Html.Keyed.node "span"
-                        [ class "flex" ]
-                        [ ( String.fromFloat model.echo.bpm ++ " " ++ String.fromInt model.taps
-                          , span [ class "size-1.5 animate-beat rounded-full bg-[#ff9e64]", style "animation-duration" (String.fromFloat (60 / model.echo.bpm) ++ "s") ] []
-                          )
-                        ]
-                    , span [ class "text-lg text-white tabular-nums" ] [ text (String.padLeft 3 '0' (String.fromInt (round model.echo.bpm))) ]
-                    , span [ class legend ] [ text "Bpm" ]
-                    ]
-            )
+
+decks : Model -> Html Msg
+decks model =
+    div
+        [ class "relative grid w-44 min-w-0 grid-cols-2 rounded-xs border border-[#1c1c1c] bg-[#2a2a2a] p-1"
+        , attribute "role" "tablist"
         ]
+        [ span
+            [ class "absolute inset-y-1 left-1 w-[calc(50%-0.25rem)] rounded-xs bg-[#4f4f4f] transition-transform duration-200 ease-out"
+            , classList [ ( "translate-x-full", model.deck == Pads ) ]
+            ]
+            []
+        , deck model Sliders "Sliders" Phosphor.faders
+        , deck model Pads "Pads" Phosphor.crosshairSimple
+        ]
+
+
+deck : Model -> Deck -> String -> Phosphor.Icon -> Html Msg
+deck model target label icon =
+    button
+        [ type_ "button"
+        , class "relative flex min-w-0 items-center justify-center gap-1.5 text-[11px] font-medium tracking-[0.04em] uppercase outline-none transition-colors duration-200 disabled:opacity-40"
+        , class
+            (if model.deck == target then
+                "text-white"
+
+             else
+                "text-white/60"
+            )
+        , attribute "role" "tab"
+        , attribute "aria-selected" (flag (model.deck == target))
+        , disabled (unlinked model.link)
+        , on "pointerdown" (Decode.succeed (DeckPressed target))
+        ]
+        [ span [ class "hidden shrink-0 landscape:block" ] [ icon Phosphor.Bold |> Phosphor.withClass "size-4" |> Phosphor.toHtml [] ]
+        , text label
+        ]
+
+
+unlinked : Link -> Bool
+unlinked link =
+    case link of
+        Linked _ ->
+            False
+
+        _ ->
+            True
 
 
 lens : Model -> Html Msg
 lens model =
-    let
-        label =
-            case model.camera of
+    button
+        [ type_ "button"
+        , class "flex w-11 shrink-0 items-center justify-center rounded-xs border outline-none transition-[background-color,box-shadow,color] duration-150 disabled:opacity-40"
+        , class (plate (model.camera == Rolling))
+        , classList [ ( "animate-pulse", model.camera == Starting ) ]
+        , attribute "aria-label"
+            (case model.camera of
                 Rolling ->
                     "Stop the camera"
 
                 _ ->
                     "Start the camera"
-    in
-    button
-        [ type_ "button"
-        , class "flex size-9 shrink-0 items-center justify-center rounded-md border outline-none transition-[background-color,box-shadow,color] duration-150 disabled:opacity-40"
-        , class
-            (case model.camera of
-                Rolling ->
-                    "border-[#ffbd96] bg-[#ff9e64] text-black shadow-[0_0_18px_rgb(255_158_100/0.45),inset_0_1px_0_rgb(255_255_255/0.45)]"
-
-                Starting ->
-                    "animate-pulse border-black bg-linear-to-b from-[#29292b] to-[#1b1b1c] text-[#ff9e64]"
-
-                _ ->
-                    "border-black bg-linear-to-b from-[#29292b] to-[#1b1b1c] text-white/55 shadow-[inset_0_1px_0_rgb(255_255_255/0.08),0_2px_4px_rgb(0_0_0/0.6)]"
             )
-        , attribute "aria-label" label
-        , disabled
-            (case model.link of
-                Linked _ ->
-                    False
-
-                _ ->
-                    True
-            )
+        , disabled (unlinked model.link)
         , on "pointerdown" (Decode.succeed CameraPressed)
         ]
-        [ Phosphor.videoCamera Phosphor.Regular |> Phosphor.withClass "size-4" |> Phosphor.toHtml [] ]
+        [ Phosphor.videoCamera Phosphor.Regular |> Phosphor.withClass "size-5" |> Phosphor.toHtml [] ]
 
 
-surface : Model -> Html Msg
-surface model =
-    div
-        [ class "relative overflow-hidden rounded-xl border border-black bg-[#101011] shadow-[inset_0_2px_14px_rgb(0_0_0/0.9),0_1px_0_rgb(255_255_255/0.06)] [grid-area:pad] [&_*]:pointer-events-none"
-        , style "background-image" "radial-gradient(rgb(255 255 255 / 0.08) 1px, transparent 1px)"
-        , style "background-size" "22px 22px"
-        , style "background-position" "center"
-        , attribute "aria-label" "X/Y pad"
-        , on "pointerdown" touched
-        , on "pointermove" touched
-        , on "pointerup" (Decode.map PadReleased (Decode.field "pointerId" Decode.int))
-        , on "pointercancel" (Decode.map PadReleased (Decode.field "pointerId" Decode.int))
-        ]
-        (span [ class legend, class "absolute top-2.5 left-3" ] [ text "X / Y" ]
-            :: (case model.link of
-                    Dialing { error } ->
-                        div [ class "absolute inset-0 flex flex-col items-center justify-center gap-2 px-8 text-center" ]
-                            [ p [ class "text-[11px] leading-relaxed font-medium tracking-[0.22em] text-white/50 uppercase" ] [ text "Enter the code shown on your computer" ]
-                            , p [ class "text-xs text-[#ff9e64]/80" ] [ text (Maybe.withDefault "" error) ]
-                            ]
-
-                    Joining ->
-                        text ""
-
-                    Linked _ ->
-                        case model.camera of
-                            Jammed error ->
-                                p [ class "absolute inset-x-0 bottom-3 px-6 text-center text-xs text-[#ff9e64]/80" ] [ text ("Camera: " ++ error) ]
-
-                            _ ->
-                                text ""
-               )
-            :: List.concatMap finger (Dict.toList model.pads)
-        )
-
-
-finger : ( Int, Touch ) -> List (Html msg)
-finger ( number, { x, y, held } ) =
+surface : Model -> Int -> Html Msg
+surface model pad =
     let
+        name =
+            if pad == 0 then
+                "Pad A"
+
+            else
+                "Pad B"
+
+        active =
+            bank pad model
+
+        { x, y, held } =
+            Maybe.withDefault { x = 0.5, y = 0.5, held = False } (Dict.get ( pad, active ) model.pads)
+
         left =
             style "left" (percent x)
 
         top =
             style "top" (percent (1 - y))
     in
-    [ div [ class "absolute inset-y-0 w-px bg-[#ff9e64]/25", classList [ ( "hidden", not held ) ], left ] []
-    , div [ class "absolute inset-x-0 h-px bg-[#ff9e64]/25", classList [ ( "hidden", not held ) ], top ] []
-    , div
-        [ class "absolute flex size-14 -translate-1/2 items-center justify-center rounded-full border font-mono text-xs transition-[opacity,box-shadow] duration-300"
-        , class
-            (if held then
-                "border-[#ff9e64] bg-[#ff9e64]/15 text-[#ff9e64] shadow-[0_0_28px_rgb(255_158_100/0.45)]"
+    div [ class "flex min-h-0 flex-col gap-2.5" ]
+        [ div
+            [ class well
+            , class "relative min-h-0 flex-1 overflow-hidden transition-opacity duration-200 [&_*]:pointer-events-none"
+            , classList [ ( "opacity-30", not (Set.member ( pad, active ) model.echo.used.pads) ) ]
+            , attribute "aria-disabled" (flag (not (Set.member ( pad, active ) model.echo.used.pads)))
+            , style "background-image" "radial-gradient(rgb(255 255 255 / 0.1) 1px, transparent 1px)"
+            , style "background-size" "22px 22px"
+            , style "background-position" "center"
+            , attribute "aria-label" name
+            , on "pointerdown" (touched pad)
+            , on "pointermove" (touched pad)
+            , on "pointerup" (Decode.succeed (PadReleased pad))
+            , on "pointercancel" (Decode.succeed (PadReleased pad))
+            ]
+            [ span [ class legend, class "absolute inset-x-0 top-2.5 text-center" ] [ text name ]
+            , div [ class "absolute inset-y-0 w-px bg-[#6effd6]/30", classList [ ( "hidden", not held ) ], left ] []
+            , div [ class "absolute inset-x-0 h-px bg-[#6effd6]/30", classList [ ( "hidden", not held ) ], top ] []
+            , div
+                [ class "absolute size-12 -translate-1/2 transition-[opacity,filter] duration-300"
+                , class
+                    (if held then
+                        "opacity-100"
 
-             else
-                "border-white/20 text-white/30"
+                     else
+                        "opacity-70"
+                    )
+                , left
+                , top
+                ]
+                [ span [ class "absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-[#6effd6]" ] []
+                , span [ class "absolute inset-x-0 top-1/2 h-px -translate-y-1/2 bg-[#6effd6]" ] []
+                , span [ class "absolute top-1/2 left-1/2 size-3.5 -translate-1/2 rounded-full border-2 border-[#6effd6] bg-[#2a2a2a]" ] []
+                ]
+            ]
+        , div [ class "grid grid-cols-5 gap-1.5 landscape:gap-2.5" ]
+            (List.map
+                (\number ->
+                    button
+                        [ type_ "button"
+                        , class tile
+                        , class
+                            (if number == active then
+                                "border-[#6effd6] bg-[#2a2a2a] text-white"
+
+                             else
+                                plate False
+                            )
+                        , attribute "aria-label" (name ++ " bank " ++ String.fromInt number)
+                        , attribute "aria-pressed" (flag (number == active))
+                        , disabled (not (Set.member ( pad, number ) model.echo.used.pads))
+                        , on "pointerdown" (Decode.succeed (BankPressed pad number))
+                        ]
+                        [ text (String.fromInt number) ]
+                )
+                (List.range 0 4)
             )
-        , left
-        , top
         ]
-        [ text (String.fromInt number) ]
-    ]
 
 
-fader : Int -> Float -> Html Msg
-fader number value =
+tile : String
+tile =
+    "flex h-11 items-center justify-center rounded-xs border text-sm font-medium outline-none transition-[background-color,border-color,color,opacity] duration-150 active:brightness-125 disabled:opacity-30"
+
+
+fader : Bool -> Int -> Float -> Html Msg
+fader used number value =
     div
-        [ class "relative rounded-lg border border-white/5 bg-[#151516] shadow-[inset_0_1px_0_rgb(255_255_255/0.04)] [&_*]:pointer-events-none"
+        [ class well
+        , class "relative overflow-hidden transition-opacity duration-200 [&_*]:pointer-events-none"
+        , classList [ ( "opacity-30", not used ) ]
+        , attribute "aria-disabled" (flag (not used))
         , attribute "role" "slider"
         , attribute "aria-label" ("Slider " ++ String.fromInt number)
         , attribute "aria-valuemin" "0"
@@ -519,15 +633,12 @@ fader number value =
         , on "pointerdown" (slid number)
         , on "pointermove" (slid number)
         ]
-        [ span [ class legend, class "absolute top-1.5 left-2" ] [ text (String.fromInt number) ]
-        , div [ class "absolute inset-y-5 left-1/2 w-1 -translate-x-1/2 overflow-hidden rounded-full bg-black shadow-[0_1px_0_rgb(255_255_255/0.07)]" ]
-            [ div [ class "absolute inset-x-0 bottom-0 bg-[#ff9e64]", style "height" (percent value) ] [] ]
-        , div
-            [ class "absolute left-1/2 flex h-10 w-3/5 max-w-16 -translate-x-1/2 items-center rounded-md border border-black bg-linear-to-b from-[#3b3b3d] to-[#222223] shadow-[inset_0_1px_0_rgb(255_255_255/0.14),0_6px_10px_rgb(0_0_0/0.6)]"
-            , style "bottom" ("calc((100% - 2.5rem) * " ++ String.fromFloat value ++ ")")
-            ]
-            [ span [ class "h-px w-full bg-white/80" ] [] ]
-        ]
+        [ div [ class "absolute inset-x-0 bottom-0 bg-[#6effd6]", style "height" (percent value) ] [] ]
+
+
+keys : Model -> Html Msg
+keys model =
+    div [ class "grid grid-cols-10 gap-1.5 landscape:gap-2.5" ] (List.map (key model) (List.range 0 9))
 
 
 key : Model -> Int -> Html Msg
@@ -538,20 +649,11 @@ key model number =
     in
     button
         [ type_ "button"
-        , class "relative flex h-[7dvh] min-h-11 items-center justify-center rounded-lg border font-mono text-lg outline-none transition-[background-color,box-shadow,color] duration-150 active:brightness-150 landscape:h-[15dvh]"
-        , class
-            (if lit then
-                "border-[#ffbd96] bg-[#ff9e64] text-black shadow-[0_0_22px_rgb(255_158_100/0.45),inset_0_1px_0_rgb(255_255_255/0.45)]"
-
-             else
-                "border-black bg-linear-to-b from-[#29292b] to-[#1b1b1c] text-white/55 shadow-[inset_0_1px_0_rgb(255_255_255/0.08),0_2px_4px_rgb(0_0_0/0.6)]"
-            )
+        , class tile
+        , class (plate lit)
         , attribute "aria-label"
-            (case ( model.link, number ) of
-                ( Linked _, 0 ) ->
-                    "Invert the switches"
-
-                ( Linked _, _ ) ->
+            (case model.link of
+                Linked _ ->
                     "Switch "
                         ++ String.fromInt number
                         ++ (if lit then
@@ -564,35 +666,56 @@ key model number =
                 _ ->
                     "Digit " ++ String.fromInt number
             )
+        , disabled (not (unlinked model.link || Set.member number model.echo.used.switches))
         , on "pointerdown" (Decode.succeed (KeyPressed number))
         ]
-        [ text (String.fromInt number)
-        , if number == 0 then
-            span [ class "absolute bottom-1 font-sans text-[7px] font-medium tracking-[0.2em] uppercase opacity-60" ] [ text "Inv" ]
-
-          else
-            text ""
-        ]
+        [ text (String.fromInt number) ]
 
 
 tapper : Model -> Html Msg
 tapper model =
     let
-        label =
-            case model.link of
-                Linked _ ->
-                    "Tap"
-
-                _ ->
-                    "Clear"
+        tap =
+            on "pointerdown" (Decode.map TapPressed (Decode.field "timeStamp" Decode.float))
     in
-    button
-        [ type_ "button"
-        , class "flex h-[9dvh] min-h-14 items-center justify-center rounded-lg border border-black bg-linear-to-b from-[#29292b] to-[#1b1b1c] text-sm font-semibold tracking-[0.3em] text-white/70 uppercase shadow-[inset_0_1px_0_rgb(255_255_255/0.08),0_2px_4px_rgb(0_0_0/0.6)] outline-none [grid-area:tap] active:bg-none active:bg-[#ff9e64] active:text-black landscape:h-auto"
-        , attribute "aria-label" label
-        , on "pointerdown" (Decode.map TapPressed (Decode.field "timeStamp" Decode.float))
-        ]
-        [ text label ]
+    case model.link of
+        Linked _ ->
+            button
+                [ type_ "button"
+                , class "flex shrink-0 items-center gap-2 rounded-xs border px-3.5 outline-none active:brightness-110"
+                , class (plate True)
+                , attribute "aria-label" "Tap"
+                , tap
+                ]
+                [ Phosphor.handTap Phosphor.Bold |> Phosphor.withClass "size-5" |> Phosphor.toHtml []
+                , span [ class "text-base font-semibold tabular-nums" ] [ text (String.padLeft 3 '0' (String.fromInt (round model.echo.bpm))) ]
+                , span [ class "text-[9px] font-semibold tracking-[0.08em] text-black/70 uppercase" ] [ text "Bpm" ]
+                , Html.Keyed.node "span"
+                    [ class "flex" ]
+                    [ ( String.fromFloat model.echo.bpm ++ " " ++ String.fromInt model.taps
+                      , span [ class "size-1.5 animate-beat rounded-full bg-black", style "animation-duration" (String.fromFloat (60 / model.echo.bpm) ++ "s") ] []
+                      )
+                    ]
+                ]
+
+        _ ->
+            button
+                [ type_ "button"
+                , class "flex shrink-0 items-center rounded-xs border px-4 text-[11px] font-medium tracking-[0.04em] uppercase outline-none active:brightness-125"
+                , class (plate False)
+                , attribute "aria-label" "Clear"
+                , tap
+                ]
+                [ text "Clear" ]
+
+
+flag : Bool -> String
+flag on =
+    if on then
+        "true"
+
+    else
+        "false"
 
 
 percent : Float -> String
@@ -600,11 +723,10 @@ percent value =
     String.fromFloat (value * 100) ++ "%"
 
 
-touched : Decode.Decoder Msg
-touched =
+touched : Int -> Decode.Decoder Msg
+touched pad =
     pressed
-        (Decode.map5 (\pointer x y width height -> PadTouched { pointer = pointer, x = clamp 0 1 (x / width), y = clamp 0 1 (1 - y / height) })
-            (Decode.field "pointerId" Decode.int)
+        (Decode.map4 (\x y width height -> PadTouched pad { x = clamp 0 1 (x / width), y = clamp 0 1 (1 - y / height) })
             (Decode.field "offsetX" Decode.float)
             (Decode.field "offsetY" Decode.float)
             (Decode.at [ "currentTarget", "clientWidth" ] Decode.float)
@@ -615,7 +737,7 @@ touched =
 slid : Int -> Decode.Decoder Msg
 slid number =
     pressed
-        (Decode.map2 (\y height -> SliderMoved number (clamp 0 1 (1 - (y - 20) / (height - 40))))
+        (Decode.map2 (\y height -> SliderMoved number (clamp 0 1 (1 - y / height)))
             (Decode.field "offsetY" Decode.float)
             (Decode.at [ "currentTarget", "clientHeight" ] Decode.float)
         )

@@ -6,7 +6,7 @@
     "prepare": "git config core.hooksPath .githooks || true",
     "test": "elm-test",
     "dev": "bun --sequential *:gen dev:*",
-    "dev:vite": "vite",
+    "dev:vite": "portless subtract --lan vite",
     "build": "bun --sequential build:*",
     "build:gen": "elm-ts-interop --output src/Main.elm.d.ts",
     "build:vite": "vite build",

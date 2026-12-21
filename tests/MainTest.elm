@@ -130,14 +130,14 @@ suite =
                     , \_ -> beats 0 [ Main.Tapped 0, Main.Tapped 500, Main.Ticked 250, Main.Tapped 750 ]
                     ]
                     ()
-        , test "option with a digit flips its switch and option with 0 inverts them all" <|
+        , test "option with a digit from 0 to 9 flips its switch" <|
             \_ ->
                 start
                     |> press (option "Digit1")
                     |> press (option "Digit3")
                     |> press (option "Digit3")
                     |> press (option "Digit0")
-                    |> ProgramTest.expectModel (\model -> Expect.equal [ 2, 3, 4, 5, 6, 7, 8, 9 ] (Set.toList model.switches))
+                    |> ProgramTest.expectModel (\model -> Expect.equal [ 0, 1 ] (Set.toList model.switches))
         , test "escape does not tap" <|
             \_ ->
                 start
@@ -547,12 +547,12 @@ suite =
                     |> ProgramTest.update (Main.Dialed (Time.millisToPosix 81234))
                     |> interop [ ( "tag", Encode.string "AcquireRemoteOk" ), ( "code", Encode.string "9999" ), ( "peer", Encode.null ) ]
                     |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Open /remote on your phone and enter 1234") ]
-        , test "a paired remote flips and inverts the switches" <|
+        , test "a paired remote flips the switches 0 to 9" <|
             \_ ->
                 paired
                     |> signalled (Remote.Flip 3)
-                    |> signalled Remote.Invert
-                    |> ProgramTest.expectModel (\model -> Expect.equal (Set.fromList [ 1, 2, 4, 5, 6, 7, 8, 9 ]) model.switches)
+                    |> signalled (Remote.Flip 0)
+                    |> ProgramTest.expectModel (\model -> Expect.equal (Set.fromList [ 0, 3 ]) model.switches)
         , test "a paired remote taps the tempo" <|
             \_ ->
                 List.foldl (\at -> signalled (Remote.Tap at)) paired [ 0, 500, 1000 ]
@@ -560,12 +560,12 @@ suite =
         , test "a paired remote moves its pads and sliders" <|
             \_ ->
                 paired
-                    |> signalled (Remote.Press 2 { x = 0.25, y = 0.75, held = True })
-                    |> signalled (Remote.Slide 4 0.5)
+                    |> signalled (Remote.Press 1 4 { x = 0.25, y = 0.75, held = True })
+                    |> signalled (Remote.Slide 9 0.5)
                     |> ProgramTest.expectModel
                         (\model ->
                             Expect.equal ( Dict.toList model.pads, Dict.toList model.sliders )
-                                ( [ ( 2, { x = 0.25, y = 0.75, held = True } ) ], [ ( 4, 0.5 ) ] )
+                                ( [ ( ( 1, 4 ), { x = 0.25, y = 0.75, held = True } ) ], [ ( 9, 0.5 ) ] )
                         )
         , test "signals are ignored once the remote is lost" <|
             \_ ->
@@ -615,15 +615,61 @@ suite =
                     |> keyed "Digit 4"
                     |> ProgramTest.ensureViewHas [ Selector.text "Linking" ]
                     |> interop [ ( "tag", Encode.string "AcquireRemoteOk" ), ( "code", Encode.string "1234" ), ( "peer", Encode.null ) ]
-                    |> interop [ ( "tag", Encode.string "RemoteReceived" ), ( "text", Encode.string (Remote.echo { bpm = 140, switches = Set.singleton 2 }) ) ]
+                    |> interop [ ( "tag", Encode.string "RemoteReceived" ), ( "text", Encode.string (Remote.echo { bpm = 140, switches = Set.singleton 2, used = { switches = Set.singleton 2, sliders = Set.empty, pads = Set.empty } }) ) ]
                     |> ProgramTest.expectView
                         (Expect.all
                             [ Query.has [ Selector.text "140" ]
                             , Query.has [ Selector.attribute (Html.Attributes.attribute "aria-label" "Switch 2 on") ]
-                            , Query.has [ Selector.attribute (Html.Attributes.attribute "aria-label" "Switch 1 off") ]
+                            , Query.has [ Selector.all [ Selector.attribute (Html.Attributes.attribute "aria-label" "Switch 2 on"), Selector.disabled False ] ]
+                            , Query.has [ Selector.all [ Selector.attribute (Html.Attributes.attribute "aria-label" "Switch 1 off"), Selector.disabled True ] ]
                             , Query.has [ Selector.attribute (Html.Attributes.attribute "aria-label" "Tap") ]
                             ]
                         )
+        , test "the remote only enables the sliders and pad banks the shader uses" <|
+            \_ ->
+                let
+                    has label attribute =
+                        Query.has [ Selector.all [ Selector.attribute (Html.Attributes.attribute "aria-label" label), attribute ] ]
+
+                    off =
+                        Selector.attribute (Html.Attributes.attribute "aria-disabled" "true")
+
+                    on =
+                        Selector.attribute (Html.Attributes.attribute "aria-disabled" "false")
+
+                    pressed =
+                        Selector.attribute (Html.Attributes.attribute "aria-pressed" "true")
+                in
+                List.foldl keyed phone [ "Digit 1", "Digit 2", "Digit 3", "Digit 4" ]
+                    |> interop [ ( "tag", Encode.string "AcquireRemoteOk" ), ( "code", Encode.string "1234" ), ( "peer", Encode.null ) ]
+                    |> ProgramTest.ensureView (Query.findAll [ off ] >> Query.count (Expect.equal 10))
+                    |> interop
+                        [ ( "tag", Encode.string "RemoteReceived" )
+                        , ( "text"
+                          , Encode.string
+                                (Remote.echo
+                                    { bpm = 128
+                                    , switches = Set.empty
+                                    , used = { switches = Set.empty, sliders = Set.singleton 7, pads = Set.fromList [ ( 1, 2 ), ( 1, 3 ) ] }
+                                    }
+                                )
+                          )
+                        ]
+                    |> ProgramTest.ensureView (Expect.all [ has "Slider 7" on, has "Slider 0" off ])
+                    |> ProgramTest.update (Main.RemoteMsg (Remote.DeckPressed Remote.Pads))
+                    |> ProgramTest.ensureView
+                        (Expect.all
+                            [ has "Pad A" off
+                            , has "Pad A bank 0" (Selector.disabled True)
+                            , has "Pad B" on
+                            , has "Pad B bank 2" pressed
+                            , has "Pad B bank 0" (Selector.disabled True)
+                            ]
+                        )
+                    |> keyed "Pad B bank 0"
+                    |> ProgramTest.ensureView (has "Pad B bank 2" pressed)
+                    |> keyed "Pad B bank 3"
+                    |> ProgramTest.expectView (has "Pad B bank 3" pressed)
         , test "a refused code lets the remote dial again" <|
             \_ ->
                 List.foldl keyed phone [ "Digit 1", "Digit 2", "Digit 3", "Digit 4" ]

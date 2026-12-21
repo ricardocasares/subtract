@@ -92,36 +92,38 @@ suite =
 ) {}
 """
                     |> Expect.equal []
-        , test "binds the switches 0 to 9" <|
+        , test "binds the switches 0 to 4" <|
             \_ ->
                 Uniform.parse """struct Uniforms {
-  strobe: f32, // @0
-  mirror: u32, // @9
-  ten: f32, // @10
-  sign: f32, // @-
+  strobe: f32, // @toggle.0
+  mirror: u32, // @toggle.4
+  five: f32, // @toggle.5
+  sign: f32, // @toggle.-
+  old: f32, // @1
 }
 """
                     |> Expect.equal
                         [ { offset = 0, scalar = Uniform.F32, count = 1, source = Uniform.Switch 0 }
-                        , { offset = 4, scalar = Uniform.U32, count = 1, source = Uniform.Switch 9 }
+                        , { offset = 4, scalar = Uniform.U32, count = 1, source = Uniform.Switch 4 }
                         ]
-        , test "binds the five banks of the remote's pads A and B and its sliders 0 to 9" <|
+        , test "binds the two fingers on the remote's pad and its sliders 0 to 4" <|
             \_ ->
                 Uniform.parse """struct Uniforms {
-  finger: vec2f, // @padA0
-  held: vec3f, // @padB4
-  short: f32, // @padA2
-  none: vec2f, // @padA5
-  other: vec2f, // @padC0
-  level: f32, // @slider0
-  depth: f32, // @slider9
-  ten: f32, // @slider10
+  finger: vec2f, // @pad.0
+  held: vec3f, // @pad.1
+  short: f32, // @pad.0
+  none: vec2f, // @pad.2
+  other: vec2f, // @padA0
+  level: f32, // @slider.0
+  depth: f32, // @slider.4
+  five: f32, // @slider.5
+  old: f32, // @slider0
 }
 """
                     |> Expect.equal
-                        [ { offset = 0, scalar = Uniform.F32, count = 2, source = Uniform.Pad 0 0 }
-                        , { offset = 16, scalar = Uniform.F32, count = 3, source = Uniform.Pad 1 4 }
+                        [ { offset = 0, scalar = Uniform.F32, count = 2, source = Uniform.Pad 0 }
+                        , { offset = 16, scalar = Uniform.F32, count = 3, source = Uniform.Pad 1 }
                         , { offset = 48, scalar = Uniform.F32, count = 1, source = Uniform.Slider 0 }
-                        , { offset = 52, scalar = Uniform.F32, count = 1, source = Uniform.Slider 9 }
+                        , { offset = 52, scalar = Uniform.F32, count = 1, source = Uniform.Slider 4 }
                         ]
         ]

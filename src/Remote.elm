@@ -1,4 +1,4 @@
-module Remote exposing (Camera, Deck(..), Echo, Link, Model, Msg(..), Signal(..), Touch, Used, decode, echo, encode, init, update, view)
+module Remote exposing (Camera, Echo, Link, Model, Msg(..), Signal(..), Touch, Used, decode, echo, encode, init, update, view)
 
 import Dict exposing (Dict)
 import Html exposing (Html, button, div, p, span, text)
@@ -20,7 +20,7 @@ import Set exposing (Set)
 type Signal
     = Tap Float
     | Flip Int
-    | Press Int Int Touch
+    | Press Int Touch
     | Slide Int Float
     | CameraOn
     | CameraOff
@@ -35,7 +35,7 @@ type alias Echo =
 
 
 type alias Used =
-    { switches : Set Int, sliders : Set Int, pads : Set ( Int, Int ) }
+    { switches : Set Int, sliders : Set Int, pads : Set Int }
 
 
 encode : Signal -> String
@@ -49,8 +49,8 @@ encode signal =
                 Flip number ->
                     [ ( "tag", Encode.string "Flip" ), ( "number", Encode.int number ) ]
 
-                Press pad number { x, y, held } ->
-                    [ ( "tag", Encode.string "Press" ), ( "pad", Encode.int pad ), ( "bank", Encode.int number ), ( "x", Encode.float x ), ( "y", Encode.float y ), ( "held", Encode.bool held ) ]
+                Press number { x, y, held } ->
+                    [ ( "tag", Encode.string "Press" ), ( "finger", Encode.int number ), ( "x", Encode.float x ), ( "y", Encode.float y ), ( "held", Encode.bool held ) ]
 
                 Slide slider value ->
                     [ ( "tag", Encode.string "Slide" ), ( "slider", Encode.int slider ), ( "value", Encode.float value ) ]
@@ -78,9 +78,8 @@ decode =
                             Decode.map Flip (Decode.field "number" Decode.int)
 
                         "Press" ->
-                            Decode.map3 Press
-                                (Decode.field "pad" Decode.int)
-                                (Decode.field "bank" Decode.int)
+                            Decode.map2 Press
+                                (Decode.field "finger" Decode.int)
                                 (Decode.map3 (\x y held -> { x = x, y = y, held = held }) (Decode.field "x" Decode.float) (Decode.field "y" Decode.float) (Decode.field "held" Decode.bool))
 
                         "Slide" ->
@@ -109,7 +108,7 @@ echo { bpm, switches, used } =
               , Encode.object
                     [ ( "switches", Encode.set Encode.int used.switches )
                     , ( "sliders", Encode.set Encode.int used.sliders )
-                    , ( "pads", Encode.set (\( pad, number ) -> Encode.object [ ( "pad", Encode.int pad ), ( "bank", Encode.int number ) ]) used.pads )
+                    , ( "pads", Encode.set Encode.int used.pads )
                     ]
               )
             ]
@@ -130,7 +129,7 @@ heard =
                 (Decode.map3 Used
                     (Decode.field "switches" numbers)
                     (Decode.field "sliders" numbers)
-                    (Decode.field "pads" (Decode.map Set.fromList (Decode.list (Decode.map2 Tuple.pair (Decode.field "pad" Decode.int) (Decode.field "bank" Decode.int)))))
+                    (Decode.field "pads" numbers)
                 )
             )
         )
@@ -146,9 +145,8 @@ type alias Model =
     , camera : Camera
     , echo : Echo
     , taps : Int
-    , deck : Deck
-    , banks : Dict Int Int
-    , pads : Dict ( Int, Int ) Touch
+    , fingers : Dict Int Int
+    , pads : Dict Int Touch
     , sliders : Dict Int Float
     }
 
@@ -157,11 +155,6 @@ type Link
     = Dialing { digits : String, error : Maybe String }
     | Joining
     | Linked Interop.Peer
-
-
-type Deck
-    = Sliders
-    | Pads
 
 
 type Camera
@@ -177,8 +170,7 @@ init =
     , camera = Resting
     , echo = { bpm = 128, switches = Set.empty, used = { switches = Set.empty, sliders = Set.empty, pads = Set.empty } }
     , taps = 0
-    , deck = Sliders
-    , banks = Dict.empty
+    , fingers = Dict.empty
     , pads = Dict.empty
     , sliders = Dict.empty
     }
@@ -191,8 +183,6 @@ init =
 type Msg
     = KeyPressed Int
     | TapPressed Float
-    | DeckPressed Deck
-    | BankPressed Int Int
     | PadTouched Int { x : Float, y : Float }
     | PadReleased Int
     | SliderMoved Int Float
@@ -237,53 +227,38 @@ update msg model =
                 Linked _ ->
                     ( { model | taps = model.taps + 1 }, send model.link (Tap at) )
 
-        DeckPressed shown ->
-            ( { model | deck = shown }, Cmd.none )
-
-        BankPressed pad number ->
+        PadTouched pointer { x, y } ->
             let
-                old =
-                    bank pad model
+                busy =
+                    Dict.values model.fingers
             in
-            case ( Set.member ( pad, number ) model.echo.used.pads, Maybe.map (\touch -> ( touch.held, { touch | held = False } )) (Dict.get ( pad, old ) model.pads) ) of
-                ( False, _ ) ->
-                    ( model, Cmd.none )
-
-                ( True, Just ( True, lifted ) ) ->
-                    ( { model | banks = Dict.insert pad number model.banks, pads = Dict.insert ( pad, old ) lifted model.pads }
-                    , send model.link (Press pad old lifted)
+            case
+                Dict.get pointer model.fingers
+                    |> Maybe.map List.singleton
+                    |> Maybe.withDefault (List.filter (\number -> not (List.member number busy)) (Set.toList model.echo.used.pads))
+            of
+                number :: _ ->
+                    let
+                        touch =
+                            { x = x, y = y, held = True }
+                    in
+                    ( { model | fingers = Dict.insert pointer number model.fingers, pads = Dict.insert number touch model.pads }
+                    , send model.link (Press number touch)
                     )
 
-                _ ->
-                    ( { model | banks = Dict.insert pad number model.banks }, Cmd.none )
+                [] ->
+                    ( model, Cmd.none )
 
-        PadTouched pad { x, y } ->
-            let
-                number =
-                    bank pad model
-            in
-            if Set.member ( pad, number ) model.echo.used.pads then
-                let
-                    touch =
-                        { x = x, y = y, held = True }
-                in
-                ( { model | pads = Dict.insert ( pad, number ) touch model.pads }, send model.link (Press pad number touch) )
-
-            else
-                ( model, Cmd.none )
-
-        PadReleased pad ->
-            let
-                number =
-                    bank pad model
-            in
-            case Dict.get ( pad, number ) model.pads of
-                Just touch ->
+        PadReleased pointer ->
+            case Maybe.andThen (\number -> Maybe.map (Tuple.pair number) (Dict.get number model.pads)) (Dict.get pointer model.fingers) of
+                Just ( number, touch ) ->
                     let
                         lifted =
                             { touch | held = False }
                     in
-                    ( { model | pads = Dict.insert ( pad, number ) lifted model.pads }, send model.link (Press pad number lifted) )
+                    ( { model | fingers = Dict.remove pointer model.fingers, pads = Dict.insert number lifted model.pads }
+                    , send model.link (Press number lifted)
+                    )
 
                 Nothing ->
                     ( model, Cmd.none )
@@ -372,23 +347,6 @@ send link signal =
             Cmd.none
 
 
-bank : Int -> Model -> Int
-bank pad model =
-    let
-        chosen =
-            Maybe.withDefault 0 (Dict.get pad model.banks)
-    in
-    if Set.member ( pad, chosen ) model.echo.used.pads then
-        chosen
-
-    else
-        Set.toList model.echo.used.pads
-            |> List.filter (\( owner, _ ) -> owner == pad)
-            |> List.head
-            |> Maybe.map Tuple.second
-            |> Maybe.withDefault chosen
-
-
 
 -- VIEW
 
@@ -399,14 +357,15 @@ view model =
         [ class "dark fixed inset-0 flex touch-none flex-col gap-2.5 bg-[#3b3b3b] font-sans text-white select-none [-webkit-tap-highlight-color:transparent] [-webkit-touch-callout:none]"
         , class "pt-[max(0.75rem,env(safe-area-inset-top))] pr-[max(0.75rem,env(safe-area-inset-right))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))]"
         ]
-        ((case ( model.link, model.deck ) of
-            ( Linked _, Pads ) ->
-                [ div [ class "grid min-h-0 flex-1 grid-cols-1 gap-2.5 landscape:grid-cols-2" ] (List.map (surface model) [ 0, 1 ]) ]
-
-            ( Linked _, Sliders ) ->
-                [ div [ class "grid min-h-0 flex-1 grid-cols-10 gap-1.5 landscape:gap-2.5" ]
-                    (List.map (\number -> fader (Set.member number model.echo.used.sliders) number (Maybe.withDefault 0 (Dict.get number model.sliders))) (List.range 0 9))
-                , keys model
+        ((case model.link of
+            Linked _ ->
+                [ div [ class "grid min-h-0 flex-1 grid-cols-5 gap-2.5" ]
+                    [ div [ class "col-span-2 grid min-h-0 grid-cols-5 grid-rows-[1fr_auto] gap-1.5 landscape:gap-2.5" ]
+                        (List.map (\number -> fader (Set.member number model.echo.used.sliders) number (Maybe.withDefault 0 (Dict.get number model.sliders))) (List.range 0 4)
+                            ++ List.map (key model) (List.range 0 4)
+                        )
+                    , surface model
+                    ]
                 ]
 
             _ ->
@@ -419,8 +378,7 @@ view model =
                     _ ->
                         text ""
                , div [ class "flex h-14 items-stretch gap-2.5 border-t border-white/30 pt-2.5" ]
-                    [ decks model
-                    , lens model
+                    [ lens model
                     , div [ class "flex-1" ] []
                     , tapper model
                     ]
@@ -462,44 +420,6 @@ dial link =
         )
 
 
-decks : Model -> Html Msg
-decks model =
-    div
-        [ class "relative grid w-44 min-w-0 grid-cols-2 rounded-xs border border-[#1c1c1c] bg-[#2a2a2a] p-1"
-        , attribute "role" "tablist"
-        ]
-        [ span
-            [ class "absolute inset-y-1 left-1 w-[calc(50%-0.25rem)] rounded-xs bg-[#4f4f4f] transition-transform duration-200 ease-out"
-            , classList [ ( "translate-x-full", model.deck == Pads ) ]
-            ]
-            []
-        , deck model Sliders "Sliders" Phosphor.faders
-        , deck model Pads "Pads" Phosphor.crosshairSimple
-        ]
-
-
-deck : Model -> Deck -> String -> Phosphor.Icon -> Html Msg
-deck model target label icon =
-    button
-        [ type_ "button"
-        , class "relative flex min-w-0 items-center justify-center gap-1.5 text-[11px] font-medium tracking-[0.04em] uppercase outline-none transition-colors duration-200 disabled:opacity-40"
-        , class
-            (if model.deck == target then
-                "text-white"
-
-             else
-                "text-white/60"
-            )
-        , attribute "role" "tab"
-        , attribute "aria-selected" (flag (model.deck == target))
-        , disabled (unlinked model.link)
-        , on "pointerdown" (Decode.succeed (DeckPressed target))
-        ]
-        [ span [ class "hidden shrink-0 landscape:block" ] [ icon Phosphor.Bold |> Phosphor.withClass "size-4" |> Phosphor.toHtml [] ]
-        , text label
-        ]
-
-
 unlinked : Link -> Bool
 unlinked link =
     case link of
@@ -531,86 +451,64 @@ lens model =
         [ Phosphor.videoCamera Phosphor.Regular |> Phosphor.withClass "size-5" |> Phosphor.toHtml [] ]
 
 
-surface : Model -> Int -> Html Msg
-surface model pad =
-    let
-        name =
-            if pad == 0 then
-                "Pad A"
-
-            else
-                "Pad B"
-
-        active =
-            bank pad model
-
-        { x, y, held } =
-            Maybe.withDefault { x = 0.5, y = 0.5, held = False } (Dict.get ( pad, active ) model.pads)
-
-        left =
-            style "left" (percent x)
-
-        top =
-            style "top" (percent (1 - y))
-    in
-    div [ class "flex min-h-0 flex-col gap-2.5" ]
-        [ div
-            [ class well
-            , class "relative min-h-0 flex-1 overflow-hidden transition-opacity duration-200 [&_*]:pointer-events-none"
-            , classList [ ( "opacity-30", not (Set.member ( pad, active ) model.echo.used.pads) ) ]
-            , attribute "aria-disabled" (flag (not (Set.member ( pad, active ) model.echo.used.pads)))
-            , style "background-image" "radial-gradient(rgb(255 255 255 / 0.1) 1px, transparent 1px)"
-            , style "background-size" "22px 22px"
-            , style "background-position" "center"
-            , attribute "aria-label" name
-            , on "pointerdown" (touched pad)
-            , on "pointermove" (touched pad)
-            , on "pointerup" (Decode.succeed (PadReleased pad))
-            , on "pointercancel" (Decode.succeed (PadReleased pad))
-            ]
-            [ span [ class legend, class "absolute inset-x-0 top-2.5 text-center" ] [ text name ]
-            , div [ class "absolute inset-y-0 w-px bg-[#6effd6]/30", classList [ ( "hidden", not held ) ], left ] []
-            , div [ class "absolute inset-x-0 h-px bg-[#6effd6]/30", classList [ ( "hidden", not held ) ], top ] []
-            , div
-                [ class "absolute size-12 -translate-1/2 transition-[opacity,filter] duration-300"
-                , class
-                    (if held then
-                        "opacity-100"
-
-                     else
-                        "opacity-70"
-                    )
-                , left
-                , top
-                ]
-                [ span [ class "absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-[#6effd6]" ] []
-                , span [ class "absolute inset-x-0 top-1/2 h-px -translate-y-1/2 bg-[#6effd6]" ] []
-                , span [ class "absolute top-1/2 left-1/2 size-3.5 -translate-1/2 rounded-full border-2 border-[#6effd6] bg-[#2a2a2a]" ] []
-                ]
-            ]
-        , div [ class "grid grid-cols-5 gap-1.5 landscape:gap-2.5" ]
-            (List.map
+surface : Model -> Html Msg
+surface model =
+    div
+        [ class well
+        , class "relative col-span-3 min-h-0 overflow-hidden transition-opacity duration-200 [&_*]:pointer-events-none"
+        , classList [ ( "opacity-30", Set.isEmpty model.echo.used.pads ) ]
+        , attribute "aria-disabled" (flag (Set.isEmpty model.echo.used.pads))
+        , style "background-image" "radial-gradient(rgb(255 255 255 / 0.1) 1px, transparent 1px)"
+        , style "background-size" "22px 22px"
+        , style "background-position" "center"
+        , attribute "aria-label" "Pad"
+        , on "pointerdown" touched
+        , on "pointermove" touched
+        , on "pointerup" released
+        , on "pointercancel" released
+        ]
+        (span [ class legend, class "absolute inset-x-0 top-2.5 text-center" ] [ text "Pad" ]
+            :: List.concatMap
                 (\number ->
-                    button
-                        [ type_ "button"
-                        , class tile
+                    let
+                        { x, y, held } =
+                            Maybe.withDefault { x = 0.5, y = 0.5, held = False } (Dict.get number model.pads)
+
+                        left =
+                            style "left" (percent x)
+
+                        top =
+                            style "top" (percent (1 - y))
+
+                        ink =
+                            if number == 0 then
+                                { line = "bg-[#6effd6]/30", mark = "text-[#6effd6]" }
+
+                            else
+                                { line = "bg-[#f7e300]/30", mark = "text-[#f7e300]" }
+                    in
+                    [ div [ class "absolute inset-y-0 w-px", class ink.line, classList [ ( "hidden", not held ) ], left ] []
+                    , div [ class "absolute inset-x-0 h-px", class ink.line, classList [ ( "hidden", not held ) ], top ] []
+                    , div
+                        [ class "absolute flex size-12 -translate-1/2 items-center justify-center transition-[opacity,filter] duration-300"
+                        , class ink.mark
                         , class
-                            (if number == active then
-                                "border-[#6effd6] bg-[#2a2a2a] text-white"
+                            (if held then
+                                "opacity-100"
 
                              else
-                                plate False
+                                "opacity-70"
                             )
-                        , attribute "aria-label" (name ++ " bank " ++ String.fromInt number)
-                        , attribute "aria-pressed" (flag (number == active))
-                        , disabled (not (Set.member ( pad, number ) model.echo.used.pads))
-                        , on "pointerdown" (Decode.succeed (BankPressed pad number))
+                        , left
+                        , top
                         ]
-                        [ text (String.fromInt number) ]
+                        [ Phosphor.crosshairSimple Phosphor.Regular |> Phosphor.withClass "absolute inset-0 size-full" |> Phosphor.toHtml []
+                        , span [ class "text-xs font-semibold tabular-nums" ] [ text (String.fromInt number) ]
+                        ]
+                    ]
                 )
-                (List.range 0 4)
-            )
-        ]
+                (Set.toList model.echo.used.pads)
+        )
 
 
 tile : String
@@ -723,15 +621,21 @@ percent value =
     String.fromFloat (value * 100) ++ "%"
 
 
-touched : Int -> Decode.Decoder Msg
-touched pad =
+touched : Decode.Decoder Msg
+touched =
     pressed
-        (Decode.map4 (\x y width height -> PadTouched pad { x = clamp 0 1 (x / width), y = clamp 0 1 (1 - y / height) })
+        (Decode.map5 (\pointer x y width height -> PadTouched pointer { x = clamp 0 1 (x / width), y = clamp 0 1 (1 - y / height) })
+            (Decode.field "pointerId" Decode.int)
             (Decode.field "offsetX" Decode.float)
             (Decode.field "offsetY" Decode.float)
             (Decode.at [ "currentTarget", "clientWidth" ] Decode.float)
             (Decode.at [ "currentTarget", "clientHeight" ] Decode.float)
         )
+
+
+released : Decode.Decoder Msg
+released =
+    Decode.map PadReleased (Decode.field "pointerId" Decode.int)
 
 
 slid : Int -> Decode.Decoder Msg

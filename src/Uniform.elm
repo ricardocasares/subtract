@@ -26,7 +26,7 @@ type Source
     | Bpm
     | Beat
     | Switch Int
-    | Pad Int Int
+    | Pad Int
     | Slider Int
 
 
@@ -210,7 +210,7 @@ size found =
         Switch _ ->
             1
 
-        Pad _ _ ->
+        Pad _ ->
             2
 
         Slider _ ->
@@ -248,22 +248,14 @@ source word =
             Just Beat
 
         _ ->
-            if String.startsWith "@pad" word then
-                case String.toList (String.dropLeft 4 word) of
-                    [ 'A', bank ] ->
-                        Maybe.map (Pad 0) (slot 5 (String.fromChar bank))
+            if String.startsWith "@pad." word then
+                Maybe.map Pad (slot 2 (String.dropLeft 5 word))
 
-                    [ 'B', bank ] ->
-                        Maybe.map (Pad 1) (slot 5 (String.fromChar bank))
+            else if String.startsWith "@slider." word then
+                Maybe.map Slider (slot 5 (String.dropLeft 8 word))
 
-                    _ ->
-                        Nothing
-
-            else if String.startsWith "@slider" word then
-                Maybe.map Slider (slot 10 (String.dropLeft 7 word))
-
-            else if String.startsWith "@" word && String.length word == 2 then
-                Maybe.map Switch (slot 10 (String.dropLeft 1 word))
+            else if String.startsWith "@toggle." word then
+                Maybe.map Switch (slot 5 (String.dropLeft 8 word))
 
             else
                 Nothing

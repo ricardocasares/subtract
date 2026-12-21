@@ -69,7 +69,7 @@ type alias Model =
     , switches : Set.Set Int
     , page : Page
     , link : Link
-    , pads : Dict.Dict ( Int, Int ) Remote.Touch
+    , pads : Dict.Dict Int Remote.Touch
     , sliders : Dict.Dict Int Float
     , trap : Trap
     , platform : Interop.Platform
@@ -287,7 +287,7 @@ shader =
     """// A glass prism over a halftone of your camera. It follows the mouse, and the
 // microphone drives its size, its glow and the discs behind it. The glow also
 // flashes on the beat you tap, and the colors change every four beats.
-// A phone remote moves and turns the prism and the discs with its pads, and
+// A phone remote moves and turns the prism with two fingers on its pad, and
 // its sliders set the dots, the color split, the glow and the hue.
 
 // The comment after each field or binding says what feeds it.
@@ -299,29 +299,27 @@ struct Uniforms {
     bands: vec3f,      // @mic.bands
     beat: f32,         // @beat
     bpm: f32,          // @bpm
-    mirrorX: f32,      // @1
-    mirrorY: f32,      // @2
-    grain: f32,        // @slider0
-    split: f32,        // @slider1
-    glare: f32,        // @slider2
-    hue: f32,          // @slider9
-    nudge: vec2f,      // @padA0
-    spin: vec2f,       // @padA1
-    discs: vec2f,      // @padB2
-    reach: vec2f,      // @padB4
+    mirrorX: f32,      // @toggle.1
+    mirrorY: f32,      // @toggle.2
+    grain: f32,        // @slider.0
+    split: f32,        // @slider.1
+    glare: f32,        // @slider.2
+    hue: f32,          // @slider.3
+    nudge: vec2f,      // @pad.0
+    spin: vec2f,       // @pad.1
 }
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var cam: texture_external; // @cam.frame
 @group(0) @binding(2) var bilinear: sampler;     // @sampler
 
-// How far a pad is from its center, with y going down like the screen.
+// How far a finger is from the pad's center, with y going down like the screen.
 fn pad(touch: vec2f) -> vec2f {
     return vec2f(touch.x - 0.5, 0.5 - touch.y);
 }
 
-// Start at the screen center until the mouse moves. Pad A on bank 0 moves it
-// further.
+// Start at the screen center until the mouse moves. The first finger on the
+// pad moves it further.
 fn prismCenter() -> vec2f {
     let pointer = select(u.mouse, 0.5 * u.resolution, all(u.mouse == vec2f(0)));
     return pointer + pad(u.nudge) * u.resolution;
@@ -341,12 +339,12 @@ struct VertexOutput {
 @vertex
 fn vertex(@builtin(vertex_index) i: u32) -> VertexOutput {
     let corner = vec2f(f32((i << 1) & 2), f32(i & 2));
-    // A new random pastel every four beats, shifted by slider 9.
+    // A new random pastel every four beats, shifted by slider 3.
     let interval = floor(u.time * u.bpm / 240.0);
     let hue = fract(sin(interval * 127.1 + 311.7) * 43758.5453) + u.hue;
     let pastel = 0.8 + 0.2 * cos(hue * 6.283185 + vec3f(0, 2.0944, 4.1888));
-    // Face the viewer at the center, then turn with the mouse and with pad A
-    // on bank 1.
+    // Face the viewer at the center, then turn with the mouse and with the
+    // second finger on the pad.
     let pointer = prismCenter() / u.resolution - 0.5 + pad(u.spin);
     let angle = pointer * vec2f(6.283185, 3.141593);
     let rotation = vec4f(sin(angle), cos(angle));
@@ -372,8 +370,8 @@ fn circle(point: vec2f, center: vec2f, level: f32) -> f32 {
     return step(length(point - center), 0.15 + 0.3 * level);
 }
 
-// The camera, mirrored and cropped to fill the screen. Switch 1 mirrors it
-// back horizontally and switch 2 mirrors it vertically.
+// The camera, mirrored and cropped to fill the screen. Toggle 1 mirrors it
+// back horizontally and toggle 2 mirrors it vertically.
 fn cameraColor(pixel: vec2f) -> vec3f {
     let size = vec2f(textureDimensions(cam));
     let scale = max(u.resolution.x / size.x, u.resolution.y / size.y);
@@ -393,15 +391,12 @@ fn brightness(pixel: vec2f) -> f32 {
 fn scene(pixel: vec2f, pastel: vec3f) -> vec3f {
     // The dark parts of the camera stand out as the person.
     let person = smoothstep(0.35, 0.45, brightness(pixel));
-    // Pad B on bank 2 moves the discs away from the prism.
-    let point = (pixel - prismCenter() - pad(u.discs) * u.resolution) / u.resolution.y;
-    // The louder the sound, the wider the orbit. Pad B on bank 4 widens it
-    // with x and grows the discs with y.
-    let spread = max(0.405 + 2.25 * u.volume + 0.8 * (u.reach.x - 0.5), 0);
-    let grow = u.reach.y - 0.5;
-    let c = circle(point, orbit(u.time, spread), u.bands.x + grow);
-    let m = circle(point, orbit(u.time + 2.0944, spread), u.bands.y + grow);
-    let y = circle(point, orbit(u.time + 4.1888, spread), u.bands.z + grow);
+    let point = (pixel - prismCenter()) / u.resolution.y;
+    // The louder the sound, the wider the orbit.
+    let spread = 0.405 + 2.25 * u.volume;
+    let c = circle(point, orbit(u.time, spread), u.bands.x);
+    let m = circle(point, orbit(u.time + 2.0944, spread), u.bands.y);
+    let y = circle(point, orbit(u.time + 4.1888, spread), u.bands.z);
 
     // Each disc has its own tint, and they multiply where they overlap.
     let ink = mix(vec3f(1), pastel, c) * mix(vec3f(1), pastel.yzx, m) * mix(vec3f(1), pastel.zxy, y);
@@ -835,8 +830,8 @@ controls gpu =
                 Uniform.Slider number ->
                     { used | sliders = Set.insert number used.sliders }
 
-                Uniform.Pad pad bank ->
-                    { used | pads = Set.insert ( pad, bank ) used.pads }
+                Uniform.Pad finger ->
+                    { used | pads = Set.insert finger used.pads }
 
                 _ ->
                     used
@@ -1308,9 +1303,9 @@ react msg model =
                                                                     0
                                                                 ]
 
-                                                        Uniform.Pad pad bank ->
+                                                        Uniform.Pad finger ->
                                                             Just
-                                                                (case Dict.get ( pad, bank ) model.pads of
+                                                                (case Dict.get finger model.pads of
                                                                     Just { x, y, held } ->
                                                                         [ x
                                                                         , y
@@ -1810,8 +1805,8 @@ react msg model =
                 ( Linked _ _, Just (Remote.Flip number) ) ->
                     react (Switched number) model
 
-                ( Linked _ _, Just (Remote.Press pad bank touch) ) ->
-                    ( { model | pads = Dict.insert ( pad, bank ) touch model.pads }, Cmd.none )
+                ( Linked _ _, Just (Remote.Press finger touch) ) ->
+                    ( { model | pads = Dict.insert finger touch model.pads }, Cmd.none )
 
                 ( Linked _ _, Just (Remote.Slide slider value) ) ->
                     ( { model | sliders = Dict.insert slider value model.sliders }, Cmd.none )
@@ -2341,7 +2336,7 @@ switchboard switches =
                     ]
                     [ text (String.fromInt number) ]
             )
-            (List.range 0 9)
+            (List.range 0 4)
         )
 
 
@@ -2377,7 +2372,7 @@ shortcuts { mod, alt, shift } help =
                     , ( ( alt, [ "- =" ] ), "Step the tempo down or up" )
                     , ( ( alt, [ "[ ]" ] ), "Fade the editor's backdrop out or in" )
                     , ( ( alt, [ "R" ] ), "Go back to the last rendered code" )
-                    , ( ( alt, [ "0 – 9" ] ), "Switch // @0 to // @9 on or off" )
+                    , ( ( alt, [ "0 – 4" ] ), "Switch // @toggle.0 to // @toggle.4 on or off" )
                     ]
                 )
             ]
@@ -2964,8 +2959,8 @@ stroke model =
                                 editing |> Decode.andThen (\_ -> watch TrapReleased)
 
                     _ ->
-                        case ( layer, shift, String.toInt (String.replace "Digit" "" code) ) of
-                            ( Option, False, Just number ) ->
+                        case ( layer, shift, List.filter (\number -> code == "Digit" ++ String.fromInt number) (List.range 0 4) ) of
+                            ( Option, False, [ number ] ) ->
                                 once (Switched number)
 
                             _ ->

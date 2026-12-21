@@ -17,6 +17,14 @@ export interface ElmApp {
 }
 
 export type FromElm =
+  | {
+      data: { folder: JsonValue; name: string; text: string };
+      tag: "WriteFile";
+    }
+  | { data: { folder: JsonValue; name: string }; tag: "ReadFile" }
+  | { data: { folder: JsonValue; name: string }; tag: "ListFolder" }
+  | { tag: "RecallFolder" }
+  | { tag: "AcquireFolder" }
   | { data: { peer: JsonValue }; tag: "ReleaseRemoteCam" }
   | { data: { peer: JsonValue }; tag: "AcquireRemoteCam" }
   | { data: { peer: JsonValue }; tag: "ReleaseRemote" }
@@ -115,7 +123,17 @@ export type ToElm =
   | { tag: "RemoteReceived"; text: string }
   | { code: string; tag: "RemoteLost" }
   | { tag: "AcquireRemoteCamOk" }
-  | { error: string; tag: "AcquireRemoteCamErr" };
+  | { error: string; tag: "AcquireRemoteCamErr" }
+  | { folder: JsonValue; name: string; tag: "AcquireFolderOk" }
+  | { error: string | null; tag: "AcquireFolderErr" }
+  | { folder: JsonValue; name: string; tag: "RecallFolderOk" }
+  | { error: string | null; tag: "RecallFolderErr" }
+  | { files: string[]; name: string; tag: "ListFolderOk" }
+  | { error: string | null; name: string; tag: "ListFolderErr" }
+  | { name: string; tag: "ReadFileOk"; text: string }
+  | { error: string; name: string; tag: "ReadFileErr" }
+  | { name: string; tag: "WriteFileOk" }
+  | { error: string; name: string; tag: "WriteFileErr" };
 
 export type Flags = { platform: "Mac" | "Other" };
 

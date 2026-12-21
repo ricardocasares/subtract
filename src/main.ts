@@ -26,6 +26,25 @@ type Peer = {
   wake?: WakeLockSentinel;
 };
 
+type Folder = {
+  handle: FileSystemDirectoryHandle;
+  queue: Promise<unknown>;
+};
+
+declare global {
+  interface Window {
+    showDirectoryPicker?: (options: {
+      id: string;
+      mode: "readwrite";
+    }) => Promise<FileSystemDirectoryHandle>;
+  }
+
+  interface FileSystemHandle {
+    queryPermission(options: { mode: "readwrite" }): Promise<PermissionState>;
+    requestPermission(options: { mode: "readwrite" }): Promise<PermissionState>;
+  }
+}
+
 //-- INIT
 
 const {
@@ -717,6 +736,177 @@ subscribe(async (msg) => {
       sender.track?.stop();
 
       return void sender.replaceTrack(null).catch(() => {});
+    }
+
+    case "AcquireFolder":
+      try {
+        if (!window.showDirectoryPicker) {
+          throw "This browser cannot open folders.";
+        }
+
+        const handle = await window.showDirectoryPicker({
+          id: "shaders",
+          mode: "readwrite",
+        });
+        const folder: Folder = { handle, queue: Promise.resolve() };
+
+        try {
+          const db = await new Promise<IDBDatabase>((resolve, reject) => {
+            const opening = indexedDB.open("subtract", 1);
+
+            opening.onupgradeneeded = () =>
+              opening.result.createObjectStore("handles");
+            opening.onsuccess = () => resolve(opening.result);
+            opening.onerror = () => reject(opening.error);
+          });
+
+          db.transaction("handles", "readwrite")
+            .objectStore("handles")
+            .put(handle, "folder");
+          db.close();
+        } catch {
+          // NOTE: a folder that can't be remembered is still opened.
+        }
+
+        return send({
+          tag: "AcquireFolderOk",
+          folder: folder as unknown as JsonValue,
+          name: handle.name,
+        });
+      } catch (error) {
+        return send({
+          tag: "AcquireFolderErr",
+          error:
+            error instanceof DOMException && error.name === "AbortError"
+              ? null
+              : String(error),
+        });
+      }
+
+    case "RecallFolder":
+      try {
+        const db = await new Promise<IDBDatabase>((resolve, reject) => {
+          const opening = indexedDB.open("subtract", 1);
+
+          opening.onupgradeneeded = () =>
+            opening.result.createObjectStore("handles");
+          opening.onsuccess = () => resolve(opening.result);
+          opening.onerror = () => reject(opening.error);
+        });
+        const handle = await new Promise<FileSystemDirectoryHandle | undefined>(
+          (resolve, reject) => {
+            const reading = db
+              .transaction("handles")
+              .objectStore("handles")
+              .get("folder");
+
+            reading.onsuccess = () => resolve(reading.result);
+            reading.onerror = () => reject(reading.error);
+          },
+        );
+
+        db.close();
+
+        if (!handle) return send({ tag: "RecallFolderErr", error: null });
+
+        const folder: Folder = { handle, queue: Promise.resolve() };
+
+        return send({
+          tag: "RecallFolderOk",
+          folder: folder as unknown as JsonValue,
+          name: handle.name,
+        });
+      } catch (error) {
+        return send({ tag: "RecallFolderErr", error: String(error) });
+      }
+
+    // A remembered folder has to be allowed again, which only a click can ask for.
+    case "ListFolder": {
+      const { handle } = msg.data.folder as unknown as Folder;
+      const { name } = msg.data;
+
+      try {
+        if (
+          (await handle.queryPermission({ mode: "readwrite" })) !== "granted" &&
+          (await handle
+            .requestPermission({ mode: "readwrite" })
+            .catch(() => "denied")) !== "granted"
+        ) {
+          return send({ tag: "ListFolderErr", name, error: null });
+        }
+
+        const files: string[] = [];
+        const folders: [string, FileSystemDirectoryHandle][] = [["", handle]];
+
+        for (const [path, folder] of folders) {
+          for await (const entry of folder.values()) {
+            if (entry.kind === "directory" && !entry.name.startsWith(".")) {
+              folders.push([`${path}${entry.name}/`, entry]);
+            } else if (entry.kind === "file" && entry.name.endsWith(".wgsl")) {
+              files.push(path + entry.name);
+            }
+          }
+        }
+
+        return send({ tag: "ListFolderOk", name, files: files.sort() });
+      } catch (error) {
+        return send({ tag: "ListFolderErr", name, error: String(error) });
+      }
+    }
+
+    // The queue keeps reads and writes in the order Elm asked for them.
+    case "ReadFile": {
+      const folder = msg.data.folder as unknown as Folder;
+      const { name } = msg.data;
+      const reading = folder.queue.then(async () => {
+        const path = name.split("/");
+        let parent = folder.handle;
+
+        for (const part of path.slice(0, -1)) {
+          parent = await parent.getDirectoryHandle(part);
+        }
+
+        return (
+          await (await parent.getFileHandle(path[path.length - 1])).getFile()
+        ).text();
+      });
+
+      folder.queue = reading.catch(() => {});
+
+      try {
+        return send({ tag: "ReadFileOk", name, text: await reading });
+      } catch (error) {
+        return send({ tag: "ReadFileErr", name, error: String(error) });
+      }
+    }
+
+    case "WriteFile": {
+      const folder = msg.data.folder as unknown as Folder;
+      const { name, text } = msg.data;
+      const writing = folder.queue.then(async () => {
+        const path = name.split("/");
+        let parent = folder.handle;
+
+        for (const part of path.slice(0, -1)) {
+          parent = await parent.getDirectoryHandle(part);
+        }
+
+        const file = await parent.getFileHandle(path[path.length - 1]);
+        const writable = await file.createWritable();
+
+        await writable.write(text);
+        await writable.close();
+      });
+
+      folder.queue = writing.catch(() => {});
+
+      try {
+        await writing;
+
+        return send({ tag: "WriteFileOk", name });
+      } catch (error) {
+        return send({ tag: "WriteFileErr", name, error: String(error) });
+      }
     }
   }
 });

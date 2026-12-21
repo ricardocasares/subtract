@@ -1,4 +1,4 @@
-module Main exposing (Cursors, Editor, Gpu, Help, Input, Link, Marks, Model, Msg(..), OpenAi, Page, Preference, Stream, Tap, Trap, init, main, update, view)
+module Main exposing (Cursors, Editor, Folder, Gpu, Help, Input, Link, Marks, Model, Msg(..), OpenAi, Page, Preference, Stream, Tap, Trap, init, main, update, view)
 
 import Assist
 import Browser
@@ -9,9 +9,9 @@ import Codex
 import Cursor
 import Dict
 import Diff
-import Html exposing (Html, button, canvas, dd, div, dl, dt, footer, pre, span, text, textarea)
-import Html.Attributes exposing (attribute, class, classList, disabled, height, href, id, rel, spellcheck, style, tabindex, target, type_, value, width)
-import Html.Events exposing (custom, on, onClick, onMouseDown)
+import Html exposing (Html, button, canvas, dd, div, dl, dt, footer, input, pre, span, text, textarea)
+import Html.Attributes exposing (attribute, class, classList, disabled, height, href, id, placeholder, rel, spellcheck, style, tabindex, target, type_, value, width)
+import Html.Events exposing (custom, on, onClick, onInput, onMouseDown)
 import Html.Keyed
 import Html.Lazy
 import Http
@@ -81,6 +81,7 @@ type alias Model =
     , trap : Trap
     , platform : Interop.Platform
     , gpu : Gpu
+    , folder : Folder
     , openai : OpenAi
     , preference : Preference
     }
@@ -135,6 +136,7 @@ type Editor
 
 type Help
     = Summoned
+    | Finding { query : String, place : Int }
     | Dismissed
 
 
@@ -209,6 +211,29 @@ type alias Rendered =
     }
 
 
+{-| A `Lapsed` folder was remembered and waits to be allowed again, a `Listing` one was asked for.
+Edits go to the `Synced` or `Unsynced` file, the others leave the code in the editor alone.
+-}
+type Folder
+    = Shut
+    | Barred String
+    | Lapsed Remembered
+    | Listing Remembered
+    | Mounted { handle : Interop.Folder, name : String, files : List String, file : File }
+
+
+type alias Remembered =
+    { handle : Interop.Folder, name : String, file : Maybe String }
+
+
+type File
+    = Unpicked
+    | Loading String
+    | Unread String String
+    | Synced String
+    | Unsynced String String
+
+
 type Draft
     = Checking
     | Rendering
@@ -263,6 +288,7 @@ init flags url key =
                         , InteropPorts.fromElm (Interop.ReadLocalStorage { key = keys.settings })
                         , InteropPorts.fromElm (Interop.ReadLocalStorage { key = keys.session })
                         , InteropPorts.fromElm (Interop.ReadLocalStorage { key = keys.hud })
+                        , InteropPorts.fromElm Interop.RecallFolder
                         , Task.perform (\{ viewport } -> Resized (round viewport.width) (round viewport.height)) Browser.Dom.getViewport
                         , Maybe.withDefault Cmd.none (Maybe.map host code)
                         ]
@@ -297,6 +323,7 @@ init flags url key =
       , trap = Trapped
       , platform = saved.platform
       , gpu = Acquiring
+      , folder = Shut
       , openai = SignedOut
       , preference = { model = Nothing, effort = Nothing, speed = Codex.Standard }
       }
@@ -314,9 +341,9 @@ host code =
     InteropPorts.fromElm (Interop.AcquireRemote { code = code, role = Interop.Host })
 
 
-keys : { settings : String, session : String, draft : String, good : String, hud : String }
+keys : { settings : String, session : String, draft : String, good : String, hud : String, file : String }
 keys =
-    { settings = "openai.settings", session = "openai.session", draft = "editor.draft", good = "editor.good", hud = "editor.hud" }
+    { settings = "openai.settings", session = "openai.session", draft = "editor.draft", good = "editor.good", hud = "editor.hud", file = "editor.file" }
 
 
 save : String -> String -> Cmd Msg
@@ -332,6 +359,119 @@ save key code =
                     Just code
             }
         )
+
+
+write : Folder -> String -> Cmd Msg
+write folder code =
+    case folder of
+        Mounted { handle, file } ->
+            Maybe.withDefault Cmd.none
+                (Maybe.map (\name -> InteropPorts.fromElm (Interop.WriteFile { folder = handle, name = name, text = code })) (attached file))
+
+        _ ->
+            Cmd.none
+
+
+attached : File -> Maybe String
+attached file =
+    case file of
+        Synced name ->
+            Just name
+
+        Unsynced name _ ->
+            Just name
+
+        _ ->
+            Nothing
+
+
+named : File -> Maybe String
+named file =
+    case file of
+        Unpicked ->
+            Nothing
+
+        Loading name ->
+            Just name
+
+        Unread name _ ->
+            Just name
+
+        Synced name ->
+            Just name
+
+        Unsynced name _ ->
+            Just name
+
+
+remembered : Folder -> Maybe Remembered
+remembered folder =
+    case folder of
+        Lapsed lapsed ->
+            Just lapsed
+
+        Listing listing ->
+            Just listing
+
+        _ ->
+            Nothing
+
+
+sifted : String -> List String -> List String
+sifted query files =
+    let
+        needle =
+            String.toLower query
+
+        ( close, loose ) =
+            List.partition (String.toLower >> String.contains needle)
+                (List.filter (String.toLower >> String.toList >> scattered (String.toList needle)) files)
+    in
+    close ++ loose
+
+
+scattered : List Char -> List Char -> Bool
+scattered needle hay =
+    case ( needle, hay ) of
+        ( [], _ ) ->
+            True
+
+        ( _, [] ) ->
+            False
+
+        ( wanted :: rest, letter :: after ) ->
+            if wanted == letter then
+                scattered rest after
+
+            else
+                scattered needle after
+
+
+unsaved : Folder -> Maybe String
+unsaved folder =
+    case folder of
+        Shut ->
+            Nothing
+
+        Barred error ->
+            Just ("Folder: " ++ error)
+
+        Lapsed _ ->
+            Nothing
+
+        Listing _ ->
+            Nothing
+
+        Mounted { file } ->
+            case file of
+                Unread name error ->
+                    Just (name ++ ": " ++ error)
+
+                Unsynced name error ->
+                    Just (name ++ ": " ++ error)
+
+                _ ->
+                    Nothing
 
 
 shader : String
@@ -979,6 +1119,13 @@ type Msg
     | EffortPicked String
     | FastPressed
     | LogoutPressed
+    | FolderPressed
+    | FilesPressed
+    | FinderTyped String
+    | FinderMoved Int
+    | FinderEntered
+    | FilePicked String
+    | FileShown
     | RemotePressed
     | Dialed Time.Posix
     | Redialed String
@@ -1086,11 +1233,11 @@ react msg model =
                                     _ ->
                                         Acquired { acquired | draft = Checking }
                           }
-                        , Cmd.batch [ compile acquired.handle code, save keys.draft code, landed ]
+                        , Cmd.batch [ compile acquired.handle code, save keys.draft code, write model.folder code, landed ]
                         )
 
                     _ ->
-                        ( changed, Cmd.batch [ save keys.draft code, landed ] )
+                        ( changed, Cmd.batch [ save keys.draft code, write model.folder code, landed ] )
 
         Unwound code ->
             let
@@ -1765,6 +1912,16 @@ react msg model =
             else if stored.key == keys.good then
                 ( { model | good = Maybe.withDefault model.good stored.value }, acquire )
 
+            else if stored.key == keys.file then
+                case model.folder of
+                    Lapsed lapsed ->
+                        ( { model | folder = Lapsed { lapsed | file = stored.value } }
+                        , InteropPorts.fromElm (Interop.ListFolder { folder = lapsed.handle, name = lapsed.name })
+                        )
+
+                    _ ->
+                        ( model, Cmd.none )
+
             else if stored.key == keys.hud then
                 ( { model | hud = stored.value |> Maybe.andThen String.toInt |> Maybe.map (clamp 0 100) |> Maybe.withDefault model.hud }, Cmd.none )
 
@@ -1777,6 +1934,14 @@ react msg model =
 
             else if key == keys.good then
                 ( model, acquire )
+
+            else if key == keys.file then
+                case model.folder of
+                    Lapsed lapsed ->
+                        ( model, InteropPorts.fromElm (Interop.ListFolder { folder = lapsed.handle, name = lapsed.name }) )
+
+                    _ ->
+                        ( model, Cmd.none )
 
             else
                 ( model, Cmd.none )
@@ -1801,6 +1966,216 @@ react msg model =
                 Proposed proposal ->
                     if proposal.base == model.code then
                         react (CodeChanged (patched proposal)) model
+
+                    else
+                        ( model, Cmd.none )
+
+                _ ->
+                    ( model, Cmd.none )
+
+        FolderPressed ->
+            ( { model | help = Dismissed }, InteropPorts.fromElm Interop.AcquireFolder )
+
+        FilePicked name ->
+            case model.folder of
+                Mounted mounted ->
+                    ( { model | folder = Mounted { mounted | file = Loading name }, help = Dismissed }
+                    , InteropPorts.fromElm (Interop.ReadFile { folder = mounted.handle, name = name })
+                    )
+
+                _ ->
+                    ( model, Cmd.none )
+
+        FileShown ->
+            ( model, select { start = 0, end = 0 } )
+
+        FilesPressed ->
+            case model.folder of
+                Mounted _ ->
+                    ( { model | help = Finding { query = "", place = 0 } }, Cmd.none )
+
+                Lapsed lapsed ->
+                    ( { model | folder = Listing lapsed }
+                    , InteropPorts.fromElm (Interop.ListFolder { folder = lapsed.handle, name = lapsed.name })
+                    )
+
+                Listing _ ->
+                    ( model, Cmd.none )
+
+                _ ->
+                    react FolderPressed model
+
+        FinderTyped query ->
+            case model.help of
+                Finding _ ->
+                    ( { model | help = Finding { query = query, place = 0 } }, Cmd.none )
+
+                _ ->
+                    ( model, Cmd.none )
+
+        FinderMoved step ->
+            case ( model.help, model.folder ) of
+                ( Finding { query, place }, Mounted { files } ) ->
+                    let
+                        moved =
+                            clamp 0 (List.length (sifted query files) - 1) (place + step)
+                    in
+                    ( { model | help = Finding { query = query, place = moved } }, within "finder-files" ("finder-file-" ++ String.fromInt moved) )
+
+                _ ->
+                    ( model, Cmd.none )
+
+        FinderEntered ->
+            case ( model.help, model.folder ) of
+                ( Finding { query, place }, Mounted { files } ) ->
+                    case List.drop place (sifted query files) of
+                        name :: _ ->
+                            react (FilePicked name) model
+
+                        [] ->
+                            ( model, Cmd.none )
+
+                _ ->
+                    ( model, Cmd.none )
+
+        GotInterop (Ok (Interop.AcquireFolderOk { folder, name })) ->
+            ( { model | folder = Listing { handle = folder, name = name, file = Nothing } }
+            , Cmd.batch
+                [ InteropPorts.fromElm (Interop.ListFolder { folder = folder, name = name })
+                , InteropPorts.fromElm (Interop.WriteLocalStorage { key = keys.file, value = Nothing })
+                ]
+            )
+
+        GotInterop (Ok (Interop.RecallFolderOk { folder, name })) ->
+            ( { model | folder = Lapsed { handle = folder, name = name, file = Nothing } }
+            , InteropPorts.fromElm (Interop.ReadLocalStorage { key = keys.file })
+            )
+
+        GotInterop (Ok (Interop.RecallFolderErr _)) ->
+            ( model, Cmd.none )
+
+        GotInterop (Ok (Interop.ListFolderOk { name, files })) ->
+            case remembered model.folder of
+                Just found ->
+                    if found.name /= name then
+                        ( model, Cmd.none )
+
+                    else
+                        case List.filter (\file -> Just file == found.file) files of
+                            file :: _ ->
+                                ( { model | folder = Mounted { handle = found.handle, name = name, files = files, file = Loading file } }
+                                , InteropPorts.fromElm (Interop.ReadFile { folder = found.handle, name = file })
+                                )
+
+                            [] ->
+                                ( { model
+                                    | folder = Mounted { handle = found.handle, name = name, files = files, file = Unpicked }
+                                    , help =
+                                        case model.folder of
+                                            Listing _ ->
+                                                Finding { query = "", place = 0 }
+
+                                            _ ->
+                                                model.help
+                                  }
+                                , Cmd.none
+                                )
+
+                Nothing ->
+                    ( model, Cmd.none )
+
+        GotInterop (Ok (Interop.ListFolderErr { name, error })) ->
+            case ( model.folder, error ) of
+                ( Lapsed lapsed, Just message ) ->
+                    if lapsed.name == name then
+                        ( { model | folder = Barred message }, Cmd.none )
+
+                    else
+                        ( model, Cmd.none )
+
+                ( Listing listing, _ ) ->
+                    if listing.name == name then
+                        ( { model | folder = Maybe.withDefault Shut (Maybe.map Barred error) }, Cmd.none )
+
+                    else
+                        ( model, Cmd.none )
+
+                _ ->
+                    ( model, Cmd.none )
+
+        GotInterop (Ok (Interop.AcquireFolderErr { error })) ->
+            case ( error, model.folder ) of
+                ( Just message, Shut ) ->
+                    ( { model | folder = Barred message }, Cmd.none )
+
+                ( Just message, Barred _ ) ->
+                    ( { model | folder = Barred message }, Cmd.none )
+
+                _ ->
+                    ( model, Cmd.none )
+
+        GotInterop (Ok (Interop.ReadFileOk { name, text })) ->
+            case model.folder of
+                Mounted mounted ->
+                    if mounted.file == Loading name then
+                        let
+                            ( changed, cmd ) =
+                                react (CodeChanged text) { model | history = [] }
+                        in
+                        ( { changed
+                            | folder = Mounted { mounted | file = Synced name }
+                            , gpu =
+                                case ( changed.gpu, text == model.code ) of
+                                    ( Acquired acquired, False ) ->
+                                        Acquired { acquired | draft = Rendering }
+
+                                    _ ->
+                                        changed.gpu
+                          }
+                        , Cmd.batch
+                            [ cmd
+                            , InteropPorts.fromElm (Interop.WriteLocalStorage { key = keys.file, value = Just name })
+                            , Browser.Dom.focus "editor"
+                                |> Task.andThen (\_ -> Browser.Dom.setViewportOf "scroller" 0 0)
+                                |> Task.attempt (\_ -> FileShown)
+                            ]
+                        )
+
+                    else
+                        ( model, Cmd.none )
+
+                _ ->
+                    ( model, Cmd.none )
+
+        GotInterop (Ok (Interop.ReadFileErr { name, error })) ->
+            case model.folder of
+                Mounted mounted ->
+                    if mounted.file == Loading name then
+                        ( { model | folder = Mounted { mounted | file = Unread name error } }, Cmd.none )
+
+                    else
+                        ( model, Cmd.none )
+
+                _ ->
+                    ( model, Cmd.none )
+
+        GotInterop (Ok (Interop.WriteFileOk { name })) ->
+            case model.folder of
+                Mounted mounted ->
+                    if attached mounted.file == Just name then
+                        ( { model | folder = Mounted { mounted | file = Synced name } }, Cmd.none )
+
+                    else
+                        ( model, Cmd.none )
+
+                _ ->
+                    ( model, Cmd.none )
+
+        GotInterop (Ok (Interop.WriteFileErr { name, error })) ->
+            case model.folder of
+                Mounted mounted ->
+                    if attached mounted.file == Just name then
+                        ( { model | folder = Mounted { mounted | file = Unsynced name error } }, Cmd.none )
 
                     else
                         ( model, Cmd.none )
@@ -1968,7 +2343,12 @@ replace target model =
 
 
 reveal : String -> Cmd Msg
-reveal key =
+reveal =
+    within "scroller"
+
+
+within : String -> String -> Cmd Msg
+within scroller key =
     Task.map3
         (\mark box { viewport } ->
             let
@@ -1976,14 +2356,14 @@ reveal key =
                     mark.element.y - box.element.y + viewport.y
             in
             if top < viewport.y || top + mark.element.height > viewport.y + viewport.height then
-                Browser.Dom.setViewportOf "scroller" viewport.x (top - viewport.height / 2)
+                Browser.Dom.setViewportOf scroller viewport.x (top - viewport.height / 2)
 
             else
                 Task.succeed ()
         )
         (Browser.Dom.getElement key)
-        (Browser.Dom.getElement "scroller")
-        (Browser.Dom.getViewportOf "scroller")
+        (Browser.Dom.getElement scroller)
+        (Browser.Dom.getViewportOf scroller)
         |> Task.andThen identity
         |> Task.attempt (\_ -> Revealed)
 
@@ -2276,6 +2656,8 @@ studio model =
                 , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
                 , pairing model.link
                 , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
+                , library glyph.mod model.folder
+                , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
                 , tip "Line and column" Nothing (Html.Lazy.lazy2 position model.caret model.code)
                 , Html.Lazy.lazy2 tally model.code model.cursors
                 ]
@@ -2316,6 +2698,7 @@ studio model =
                 ]
             ]
         , shortcuts glyph model.help
+        , Html.Lazy.lazy2 finder model.folder model.help
         ]
 
 
@@ -2449,6 +2832,7 @@ shortcuts { mod, alt, shift } help =
                     , ( ( mod, [ "D" ] ), "Select the word, then its next occurrence" )
                     , ( ( mod, [ "F" ] ), "Search the word at the caret: J previous, K next" )
                     , ( ( mod, [ "E" ] ), "Hide or show the editor" )
+                    , ( ( mod, [ "P" ] ), "Open a folder, then a shader in it" )
                     , ( ( mod, [ "K" ] ), "Show or hide these shortcuts" )
                     , ( ( "Esc", [] ), "Leave search or cursors, cancel Open AI, free ⇥" )
                     , ( ( alt, [ "C" ] ), "Switch to the next camera, with " ++ shift ++ " the previous" )
@@ -2884,6 +3268,134 @@ pairing link =
             ]
 
 
+library : String -> Folder -> Html Msg
+library mod folder =
+    case folder of
+        Mounted mounted ->
+            tip "Open a file" (Just ( mod, [ "P" ] )) <|
+                button
+                    [ type_ "button"
+                    , class "flex h-6 items-center gap-1.5 rounded-sm px-1.5 outline-none hover:bg-muted hover:text-foreground"
+                    , id "folder"
+                    , attribute "aria-label" "Open a file"
+                    , onClick FilesPressed
+                    ]
+                    [ Phosphor.folderOpen Phosphor.Regular |> Phosphor.withClass "size-4" |> Phosphor.toHtml []
+                    , text (Maybe.withDefault mounted.name (named mounted.file))
+                    ]
+
+        Lapsed { name } ->
+            tip ("Reopen " ++ name) (Just ( mod, [ "P" ] )) <|
+                button
+                    [ type_ "button"
+                    , class "flex h-6 items-center gap-1.5 rounded-sm px-1.5 outline-none hover:bg-muted"
+                    , class (tint Missing)
+                    , attribute "aria-label" ("Reopen " ++ name)
+                    , onClick FilesPressed
+                    ]
+                    [ Phosphor.folder Phosphor.Regular |> Phosphor.withClass "size-4" |> Phosphor.toHtml []
+                    , text name
+                    ]
+
+        _ ->
+            tip "Open a folder" (Just ( mod, [ "P" ] )) <|
+                button
+                    [ type_ "button"
+                    , class "flex h-6 items-center rounded-sm px-1 outline-none hover:bg-muted"
+                    , class
+                        (tint
+                            (case folder of
+                                Barred _ ->
+                                    Dead
+
+                                _ ->
+                                    Idle
+                            )
+                        )
+                    , attribute "aria-label" "Open a folder"
+                    , onClick FilesPressed
+                    ]
+                    [ Phosphor.folder Phosphor.Regular |> Phosphor.withClass "size-4" |> Phosphor.toHtml [] ]
+
+
+finder : Folder -> Help -> Html Msg
+finder folder help =
+    let
+        finding =
+            case help of
+                Finding found ->
+                    Just found
+
+                _ ->
+                    Nothing
+
+        { query, place } =
+            Maybe.withDefault { query = "", place = 0 } finding
+
+        files =
+            case folder of
+                Mounted mounted ->
+                    sifted query mounted.files
+
+                _ ->
+                    []
+    in
+    Dialog.new
+        |> Dialog.id "finder"
+        |> Dialog.open (finding /= Nothing) HelpDismissed
+        |> Dialog.hideCloseButton
+        |> Dialog.content
+            [ input
+                [ type_ "text"
+                , class "-mx-4 -mt-4 border-b bg-transparent px-4 py-3 text-base outline-none placeholder:text-muted-foreground"
+                , placeholder "Search shaders…"
+                , attribute "aria-label" "Search shaders"
+                , attribute "autofocus" ""
+                , spellcheck False
+                , value query
+                , onInput FinderTyped
+                ]
+                []
+            , if List.isEmpty files then
+                div [ class "px-2 py-1 text-muted-foreground" ] [ text "No .wgsl files found" ]
+
+              else
+                div [ id "finder-files", class "-mx-2 -my-2 flex max-h-80 flex-col overflow-y-auto", attribute "role" "listbox" ]
+                    (List.indexedMap
+                        (\index path ->
+                            let
+                                name =
+                                    Maybe.withDefault path (List.head (List.reverse (String.split "/" path)))
+                            in
+                            button
+                                [ type_ "button"
+                                , id ("finder-file-" ++ String.fromInt index)
+                                , class "flex shrink-0 items-baseline gap-2 rounded-md px-2 py-1.5 text-left outline-none hover:bg-muted/50 aria-selected:bg-muted"
+                                , attribute "role" "option"
+                                , attribute "aria-selected"
+                                    (if index == place then
+                                        "true"
+
+                                     else
+                                        "false"
+                                    )
+                                , tabindex -1
+                                , onClick (FilePicked path)
+                                ]
+                                [ span [] [ text name ]
+                                , span [ class "truncate text-xs text-muted-foreground" ] [ text (String.dropRight (String.length name) path) ]
+                                ]
+                        )
+                        files
+                    )
+            ]
+        |> Dialog.footer [ class "items-center sm:justify-between!" ]
+            [ span [ class "text-xs text-muted-foreground" ] [ text "↑ ↓ to move, ↵ to open" ]
+            , button (Button.toAttributes (Button.new |> Button.outline |> Button.small) ++ [ type_ "button", onClick FolderPressed ]) [ text "Open another folder" ]
+            ]
+        |> Dialog.toHtml [ class "self-start font-sans sm:mt-[12vh] sm:max-w-xl" ]
+
+
 type Layer
     = Plain
     | Command
@@ -2964,6 +3476,24 @@ stroke model =
 
                     ( Summoned, _ ) ->
                         Decode.fail "not a shortcut"
+
+                    ( Finding _, ( Command, False, "p" ) ) ->
+                        once HelpDismissed
+
+                    ( Finding _, ( Plain, False, "arrowdown" ) ) ->
+                        claim (FinderMoved 1)
+
+                    ( Finding _, ( Plain, False, "arrowup" ) ) ->
+                        claim (FinderMoved -1)
+
+                    ( Finding _, ( Plain, False, "enter" ) ) ->
+                        once FinderEntered
+
+                    ( Finding _, _ ) ->
+                        Decode.fail "not a shortcut"
+
+                    ( Dismissed, ( Command, False, "p" ) ) ->
+                        once FilesPressed
 
                     ( Dismissed, ( Command, False, "k" ) ) ->
                         once HelpPressed
@@ -3153,17 +3683,20 @@ type Status
 
 status : Model -> Status
 status model =
-    case ( assist model.openai, health model ) of
-        ( Declined message, _ ) ->
+    case ( unsaved model.folder, assist model.openai, health model ) of
+        ( Just message, _, _ ) ->
+            Broken message
+
+        ( Nothing, Declined message, _ ) ->
             Broken ("Open AI: " ++ message)
 
-        ( Asking _, Ready ) ->
+        ( Nothing, Asking _, Ready ) ->
             Busy "Asking Open AI…"
 
-        ( Asking _, Busy other ) ->
+        ( Nothing, Asking _, Busy other ) ->
             Busy ("Asking Open AI… · " ++ other)
 
-        ( _, other ) ->
+        ( Nothing, _, other ) ->
             other
 
 

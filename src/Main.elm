@@ -935,9 +935,12 @@ usage gpu =
                     let
                         sound =
                             List.any (\{ source } -> source == Uniform.TabVolume || source == Uniform.TabBands) uniforms
+                                || List.any (\{ resource } -> resource == Uniform.TabSpectrum) bindings
                     in
                     { cam = List.any (\{ resource } -> resource == Uniform.CamFrame) bindings
-                    , mic = List.any (\{ source } -> source == Uniform.MicVolume || source == Uniform.MicBands) uniforms
+                    , mic =
+                        List.any (\{ source } -> source == Uniform.MicVolume || source == Uniform.MicBands) uniforms
+                            || List.any (\{ resource } -> resource == Uniform.MicSpectrum) bindings
                     , tab = sound || List.any (\{ resource } -> resource == Uniform.TabFrame) bindings
                     , sound = sound
                     , remote = List.any (\{ resource } -> resource == Uniform.RemoteFrame) bindings
@@ -997,13 +1000,19 @@ compile gpu code =
                         Uniform.RemoteFrame ->
                             { found | cams = binding :: found.cams }
 
+                        Uniform.MicSpectrum ->
+                            { found | spectra = binding :: found.spectra }
+
+                        Uniform.TabSpectrum ->
+                            { found | spectra = binding :: found.spectra }
+
                         Uniform.Sampler ->
                             { found | samplers = binding :: found.samplers }
                 )
-                { cams = [], samplers = [] }
+                { cams = [], spectra = [], samplers = [] }
                 (Uniform.bindings code)
     in
-    InteropPorts.fromElm (Interop.CompileShader { gpu = gpu, code = code, cams = slots.cams, samplers = slots.samplers })
+    InteropPorts.fromElm (Interop.CompileShader { gpu = gpu, code = code, cams = slots.cams, spectra = slots.spectra, samplers = slots.samplers })
 
 
 render : String -> Interop.Pipeline -> Rendered
@@ -1038,7 +1047,7 @@ controls gpu =
         )
 
 
-bind : Model -> List Uniform.Binding -> Maybe { cams : List { binding : Int, cam : Interop.Cam }, tabs : List { binding : Int, tab : Interop.Tab }, peers : List { binding : Int, peer : Interop.Peer }, samplers : List Int }
+bind : Model -> List Uniform.Binding -> Maybe { cams : List { binding : Int, cam : Interop.Cam }, tabs : List { binding : Int, tab : Interop.Tab }, peers : List { binding : Int, peer : Interop.Peer }, spectra : List { binding : Int, audio : Interop.Mic }, samplers : List Int }
 bind model =
     List.foldr
         (\{ binding, resource } ->
@@ -1059,11 +1068,17 @@ bind model =
                                 _ ->
                                     Nothing
 
+                        Uniform.MicSpectrum ->
+                            Maybe.map (\mic -> { bound | spectra = { binding = binding, audio = mic } :: bound.spectra }) (open (stream model.mic))
+
+                        Uniform.TabSpectrum ->
+                            Maybe.map (\tab -> { bound | spectra = { binding = binding, audio = Interop.sound tab.handle } :: bound.spectra }) (open model.tab)
+
                         Uniform.Sampler ->
                             Just { bound | samplers = binding :: bound.samplers }
                 )
         )
-        (Just { cams = [], tabs = [], peers = [], samplers = [] })
+        (Just { cams = [], tabs = [], peers = [], spectra = [], samplers = [] })
 
 
 
@@ -1536,6 +1551,7 @@ react msg model =
                                     , cams = bound.cams
                                     , tabs = bound.tabs
                                     , peers = bound.peers
+                                    , spectra = bound.spectra
                                     , samplers = bound.samplers
                                     }
                                 )

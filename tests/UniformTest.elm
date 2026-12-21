@@ -77,6 +77,8 @@ suite =
 @group(0) @binding(4) var other: sampler;
 @group(0) @binding(5) var screen: texture_external; // @tab.frame
 @group(0) @binding(7) var phone: texture_external; // @remote.frame
+@group(0) @binding(8) var heard: texture_2d<f32>; // @mic.spectrum
+@group(0) @binding(9) var played: texture_2d<f32>; // @tab.spectrum
 """
                     |> Expect.equal
                         [ { binding = 1, resource = Uniform.CamFrame }
@@ -84,6 +86,8 @@ suite =
                         , { binding = 2, resource = Uniform.Sampler }
                         , { binding = 5, resource = Uniform.TabFrame }
                         , { binding = 7, resource = Uniform.RemoteFrame }
+                        , { binding = 8, resource = Uniform.MicSpectrum }
+                        , { binding = 9, resource = Uniform.TabSpectrum }
                         ]
         , test "annotations outside a struct are ignored" <|
             \_ ->

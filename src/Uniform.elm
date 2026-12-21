@@ -40,6 +40,8 @@ type Resource
     = CamFrame
     | TabFrame
     | RemoteFrame
+    | MicSpectrum
+    | TabSpectrum
     | Sampler
 
 
@@ -77,6 +79,12 @@ resource word =
 
     else if word == "@remote.frame" then
         Just RemoteFrame
+
+    else if word == "@mic.spectrum" then
+        Just MicSpectrum
+
+    else if word == "@tab.spectrum" then
+        Just TabSpectrum
 
     else
         Nothing

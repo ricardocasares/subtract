@@ -25,6 +25,8 @@ Comments in the shader feed its uniforms and textures:
 | `// @cam.frame`                   | Camera texture                                                    |
 | `// @tab.frame`                   | Shared tab texture                                                |
 | `// @remote.frame`                | Camera texture of the remote, started with its camera button      |
+| `// @mic.spectrum`                | Microphone frequencies, a texture one pixel high, low at the left |
+| `// @tab.spectrum`                | Frequencies of a shared tab, the same way                         |
 | `// @sampler`                     | Texture sampler                                                   |
 
 ## Shortcuts

@@ -66,6 +66,7 @@ export type FromElm =
         peers: { binding: number; peer: JsonValue }[];
         pipeline: JsonValue;
         samplers: number[];
+        spectra: { audio: JsonValue; binding: number }[];
         tabs: { binding: number; tab: JsonValue }[];
         uniforms: {
           offset: number;
@@ -82,6 +83,7 @@ export type FromElm =
         code: string;
         gpu: JsonValue;
         samplers: number[];
+        spectra: number[];
       };
       tag: "CompileShader";
     }

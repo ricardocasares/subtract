@@ -183,6 +183,8 @@ How the playground runs the shader:
   - @cam.frame: a texture_external with the camera's picture, sampled with textureSampleBaseClampToEdge.
   - @tab.frame: a texture_external with the shared tab's picture, sampled the same way.
   - @remote.frame: a texture_external with the picture of the camera of the user's phone remote, sampled the same way.
+  - @mic.spectrum: a texture_2d<f32> one pixel high with the microphone's frequencies in its red channel, 0 to 1 each, from 0 Hz at the left to half the sample rate at the right, evenly spaced in hertz, sampled with textureSample and the @sampler.
+  - @tab.spectrum: a texture_2d<f32> with the shared tab's frequencies, the same way.
   - @sampler: a sampler that filters linearly.
 - Nothing else is bound: no other textures, buffers or uniforms exist.
 

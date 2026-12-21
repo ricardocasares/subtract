@@ -7,6 +7,7 @@ type Gpu = {
   format: GPUTextureFormat;
   buffer: GPUBuffer;
   sampler: GPUSampler;
+  spectra: WeakMap<AnalyserNode, GPUTexture>;
 };
 
 type Mic = {
@@ -109,6 +110,7 @@ subscribe(async (msg) => {
             magFilter: "linear",
             minFilter: "linear",
           }),
+          spectra: new WeakMap(),
         };
 
         device.lost.then(({ message: error }) =>
@@ -136,6 +138,11 @@ subscribe(async (msg) => {
             binding,
             visibility: GPUShaderStage.FRAGMENT,
             externalTexture: {},
+          })),
+          ...msg.data.spectra.map((binding) => ({
+            binding,
+            visibility: GPUShaderStage.FRAGMENT,
+            texture: {},
           })),
           ...msg.data.samplers.map((binding) => ({
             binding,
@@ -178,7 +185,7 @@ subscribe(async (msg) => {
     }
 
     case "Draw": {
-      const { device, context, buffer, sampler } = msg.data
+      const { device, context, buffer, sampler, spectra } = msg.data
         .gpu as unknown as Gpu;
       const pipeline = msg.data.pipeline as unknown as GPURenderPipeline;
       const data = new DataView(new ArrayBuffer(buffer.size));
@@ -241,6 +248,24 @@ subscribe(async (msg) => {
 
       device.queue.writeBuffer(buffer, 0, data);
 
+      const heard = msg.data.spectra.map(({ binding, audio }) => {
+        const { analyser } = audio as unknown as Mic;
+        const bins = new Uint8Array(analyser.frequencyBinCount);
+        const texture =
+          spectra.get(analyser) ??
+          device.createTexture({
+            size: [bins.length, 1],
+            format: "r8unorm",
+            usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+          });
+
+        spectra.set(analyser, texture);
+        analyser.getByteFrequencyData(bins);
+        device.queue.writeTexture({ texture }, bins, {}, [bins.length, 1]);
+
+        return { binding, resource: texture.createView() };
+      });
+
       const encoder = device.createCommandEncoder();
       const pass = encoder.beginRenderPass({
         colorAttachments: [
@@ -277,6 +302,7 @@ subscribe(async (msg) => {
                 source: (peer as unknown as Peer).video,
               }),
             })),
+            ...heard,
             ...msg.data.samplers.map((binding) => ({
               binding,
               resource: sampler,

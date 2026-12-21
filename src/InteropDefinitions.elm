@@ -61,8 +61,8 @@ sound (TabHandle value) =
 
 type FromElm
     = AcquireGpu { canvas : String }
-    | CompileShader { gpu : Gpu, code : String, cams : List Int, samplers : List Int }
-    | Draw { gpu : Gpu, pipeline : Pipeline, uniforms : List { offset : Int, scalar : Uniform.Scalar, values : List Float }, cams : List { binding : Int, cam : Cam }, tabs : List { binding : Int, tab : Tab }, peers : List { binding : Int, peer : Peer }, samplers : List Int, volumes : List { offset : Int, audio : Mic }, bands : List { offset : Int, audio : Mic } }
+    | CompileShader { gpu : Gpu, code : String, cams : List Int, spectra : List Int, samplers : List Int }
+    | Draw { gpu : Gpu, pipeline : Pipeline, uniforms : List { offset : Int, scalar : Uniform.Scalar, values : List Float }, cams : List { binding : Int, cam : Cam }, tabs : List { binding : Int, tab : Tab }, peers : List { binding : Int, peer : Peer }, spectra : List { binding : Int, audio : Mic }, samplers : List Int, volumes : List { offset : Int, audio : Mic }, bands : List { offset : Int, audio : Mic } }
     | ListDevices { kind : Kind, order : Order }
     | AcquireCam { device : String }
     | ReleaseCam { cam : Cam }
@@ -251,6 +251,7 @@ fromElm =
                 [ TsEncode.required "gpu" .gpu gpuHandle
                 , TsEncode.required "code" .code TsEncode.string
                 , TsEncode.required "cams" .cams (TsEncode.list TsEncode.int)
+                , TsEncode.required "spectra" .spectra (TsEncode.list TsEncode.int)
                 , TsEncode.required "samplers" .samplers (TsEncode.list TsEncode.int)
                 ]
             )
@@ -292,6 +293,15 @@ fromElm =
                         (TsEncode.object
                             [ TsEncode.required "binding" .binding TsEncode.int
                             , TsEncode.required "peer" .peer peerHandle
+                            ]
+                        )
+                    )
+                , TsEncode.required "spectra"
+                    .spectra
+                    (TsEncode.list
+                        (TsEncode.object
+                            [ TsEncode.required "binding" .binding TsEncode.int
+                            , TsEncode.required "audio" .audio micHandle
                             ]
                         )
                     )

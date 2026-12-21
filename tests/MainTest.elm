@@ -483,6 +483,16 @@ suite =
                     |> ProgramTest.ensureViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "a.wgsl: denied") ]
                     |> interop [ ( "tag", Encode.string "WriteFileOk" ), ( "name", Encode.string "a.wgsl" ) ]
                     |> ProgramTest.expectViewHasNot [ Selector.attribute (Html.Attributes.attribute "aria-label" "a.wgsl: denied") ]
+        , test "option + N starts a new shader that leaves the open file alone, until it is saved as one" <|
+            \_ ->
+                mounted
+                    |> picked "a.wgsl"
+                    |> read "a.wgsl" "code"
+                    |> ProgramTest.ensureView (\_ -> Expect.equal (Ok Main.NewPressed) (decoded "Mac" (option "KeyN")))
+                    |> ProgramTest.update Main.NewPressed
+                    |> ProgramTest.ensureView (Query.find [ Selector.id "folder" ] >> Query.hasNot [ Selector.text "a.wgsl" ])
+                    |> interop [ ( "tag", Encode.string "SaveFileOk" ), ( "name", Encode.string "new.wgsl" ) ]
+                    |> ProgramTest.expectView (Query.find [ Selector.id "folder" ] >> Query.has [ Selector.text "new.wgsl" ])
         , test "a folder picker that fails is reported, a cancelled one is not" <|
             \_ ->
                 start

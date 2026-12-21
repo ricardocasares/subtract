@@ -1101,6 +1101,7 @@ type Msg
     | EditorBlurred
     | KeyRepeated
     | HidePressed
+    | NewPressed
     | SavePressed
     | SaveAsPressed
     | RevertPressed
@@ -1605,8 +1606,36 @@ react msg model =
         KeyRepeated ->
             ( model, Cmd.none )
 
+        NewPressed ->
+            let
+                ( started, cmd ) =
+                    replace { code = shader, caret = 0 }
+                        { model
+                            | folder =
+                                case model.folder of
+                                    Mounted mounted ->
+                                        Mounted { mounted | file = Unpicked }
+
+                                    _ ->
+                                        model.folder
+                        }
+            in
+            ( started, Cmd.batch [ cmd, InteropPorts.fromElm (Interop.WriteLocalStorage { key = keys.file, value = Nothing }) ] )
+
         SavePressed ->
-            ( model, write model.folder model.code )
+            case model.folder of
+                Mounted { file } ->
+                    if file == Unpicked then
+                        react SaveAsPressed model
+
+                    else
+                        ( model, write model.folder model.code )
+
+                Listing _ ->
+                    ( model, Cmd.none )
+
+                _ ->
+                    react SaveAsPressed model
 
         SaveAsPressed ->
             ( model
@@ -2879,10 +2908,11 @@ shortcuts { mod, alt, shift } help =
                     , ( ( mod, [ "F" ] ), "Search the word at the caret: J previous, K next" )
                     , ( ( mod, [ "E" ] ), "Hide or show the editor" )
                     , ( ( mod, [ "P" ] ), "Open a folder, then a shader in it" )
-                    , ( ( mod, [ "S" ] ), "Save the shader to its file" )
+                    , ( ( mod, [ "S" ] ), "Save the shader to its file, or as a new one" )
                     , ( ( mod, [ shift, "S" ] ), "Save the shader as a new file" )
                     , ( ( mod, [ "K" ] ), "Show or hide these shortcuts" )
                     , ( ( "Esc", [] ), "Leave search or cursors, cancel Open AI, free ⇥" )
+                    , ( ( alt, [ "N" ] ), "Start a new shader from the demo code" )
                     , ( ( alt, [ "C" ] ), "Switch to the next camera, with " ++ shift ++ " the previous" )
                     , ( ( alt, [ "M" ] ), "Switch to the next microphone, with " ++ shift ++ " the previous" )
                     , ( ( alt, [ "S" ] ), "Share a tab, or stop sharing it" )
@@ -3602,6 +3632,9 @@ stroke model =
 
                     ( Dismissed, ( Option, False, "BracketLeft" ) ) ->
                         claim (Faded -10)
+
+                    ( Dismissed, ( Option, False, "KeyN" ) ) ->
+                        once NewPressed
 
                     ( Dismissed, ( Option, False, "KeyR" ) ) ->
                         once RevertPressed

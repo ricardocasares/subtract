@@ -1,4 +1,4 @@
-module InteropDefinitions exposing (Cam, Fault, Flags, Folder, FromElm(..), Gpu, Kind(..), Mic, Order(..), Peer, Pipeline, Platform(..), Role(..), Sound(..), Tab, ToElm(..), interop, sound)
+module InteropDefinitions exposing (Access(..), Cam, Fault, File, Flags, Folder, FromElm(..), Gpu, Kind(..), Mic, Order(..), Peer, Picker(..), Pipeline, Platform(..), Recall, RemoteEvent(..), Reopen(..), Role(..), Sound(..), Tab, ToElm(..), interop, sound)
 
 import Json.Decode
 import Json.Encode
@@ -54,6 +54,10 @@ type Folder
     = FolderHandle Json.Decode.Value
 
 
+type File
+    = FileHandle Json.Decode.Value
+
+
 sound : Tab -> Mic
 sound (TabHandle value) =
     MicHandle value
@@ -83,8 +87,10 @@ type FromElm
     | RecallFolder
     | ListFolder { folder : Folder, name : String }
     | ReadFile { folder : Folder, name : String }
-    | WriteFile { folder : Folder, name : String, text : String }
+    | WriteFile { file : File, name : String, text : String }
     | SaveFile { folder : Maybe Folder, name : String, text : String }
+    | RecallFile
+    | ReleaseFile
 
 
 type Role
@@ -100,6 +106,28 @@ type Kind
 type Sound
     = Audible
     | Silent
+
+
+type Picker
+    = Cancelled
+    | PickerFailed String
+
+
+type Access
+    = Denied
+    | AccessFailed String
+
+
+type Recall
+    = Forgotten
+    | RecallFailed String
+
+
+type Reopen
+    = Unremembered
+    | Ungranted String
+    | Unreadable { name : String, error : String }
+    | ReopenFailed String
 
 
 type ToElm
@@ -127,24 +155,30 @@ type ToElm
     | CopyErr { error : String }
     | ReplaceTextOk
     | ReplaceTextErr { error : String }
-    | AcquireRemoteOk { code : String, peer : Peer }
+    | Remote RemoteEvent
+    | AcquireFolderOk { folder : Folder, name : String }
+    | AcquireFolderErr { cause : Picker }
+    | RecallFolderOk { folder : Folder, name : String }
+    | RecallFolderErr { cause : Recall }
+    | ListFolderOk { name : String, files : List String }
+    | ListFolderErr { name : String, cause : Access }
+    | ReadFileOk { file : File, name : String, text : String }
+    | ReadFileErr { name : String, error : String }
+    | WriteFileOk { name : String }
+    | WriteFileErr { name : String, error : String }
+    | SaveFileOk { file : File, name : String, inside : Bool }
+    | SaveFileErr { cause : Picker }
+    | RecallFileOk { file : File, name : String, text : String }
+    | RecallFileErr { cause : Reopen }
+
+
+type RemoteEvent
+    = AcquireRemoteOk { code : String, peer : Peer }
     | AcquireRemoteErr { code : String, error : String }
     | RemoteReceived { text : String }
     | RemoteLost { code : String }
     | AcquireRemoteCamOk
     | AcquireRemoteCamErr { error : String }
-    | AcquireFolderOk { folder : Folder, name : String }
-    | AcquireFolderErr { error : Maybe String }
-    | RecallFolderOk { folder : Folder, name : String }
-    | RecallFolderErr { error : Maybe String }
-    | ListFolderOk { name : String, files : List String }
-    | ListFolderErr { name : String, error : Maybe String }
-    | ReadFileOk { name : String, text : String }
-    | ReadFileErr { name : String, error : String }
-    | WriteFileOk { name : String }
-    | WriteFileErr { name : String, error : String }
-    | SaveFileOk { name : Maybe String }
-    | SaveFileErr { error : Maybe String }
 
 
 type alias Flags =
@@ -164,7 +198,7 @@ type Order
 fromElm : Encoder FromElm
 fromElm =
     TsEncode.union
-        (\acquireGpu compileShader draw listDevices acquireCam releaseCam acquireMic releaseMic acquireTab releaseTab readLocalStorage writeLocalStorage copy replaceText acquireRemote sendRemote releaseRemote acquireRemoteCam releaseRemoteCam acquireFolder recallFolder listFolder readFile writeFile saveFile value ->
+        (\acquireGpu compileShader draw listDevices acquireCam releaseCam acquireMic releaseMic acquireTab releaseTab readLocalStorage writeLocalStorage copy replaceText acquireRemote sendRemote releaseRemote acquireRemoteCam releaseRemoteCam acquireFolder recallFolder listFolder readFile writeFile saveFile recallFile releaseFile value ->
             case value of
                 AcquireGpu data ->
                     acquireGpu data
@@ -240,6 +274,12 @@ fromElm =
 
                 SaveFile data ->
                     saveFile data
+
+                RecallFile ->
+                    recallFile
+
+                ReleaseFile ->
+                    releaseFile
         )
         |> TsEncode.variantTagged "AcquireGpu"
             (TsEncode.object
@@ -453,7 +493,7 @@ fromElm =
             )
         |> TsEncode.variantTagged "WriteFile"
             (TsEncode.object
-                [ TsEncode.required "folder" .folder folderHandle
+                [ TsEncode.required "file" .file fileHandle
                 , TsEncode.required "name" .name TsEncode.string
                 , TsEncode.required "text" .text TsEncode.string
                 ]
@@ -465,6 +505,8 @@ fromElm =
                 , TsEncode.required "text" .text TsEncode.string
                 ]
             )
+        |> TsEncode.variant0 "RecallFile"
+        |> TsEncode.variant0 "ReleaseFile"
         |> TsEncode.buildUnion
 
 
@@ -501,6 +543,11 @@ peerHandle =
 folderHandle : Encoder Folder
 folderHandle =
     TsEncode.map (\(FolderHandle value) -> value) TsEncode.value
+
+
+fileHandle : Encoder File
+fileHandle =
+    TsEncode.map (\(FileHandle value) -> value) TsEncode.value
 
 
 audio : Encoder { offset : Int, audio : Mic }
@@ -573,24 +620,60 @@ toElm =
         , ( "CopyErr", TsDecode.map (\error -> CopyErr { error = error }) (TsDecode.field "error" TsDecode.string) )
         , ( "ReplaceTextOk", TsDecode.succeed ReplaceTextOk )
         , ( "ReplaceTextErr", TsDecode.map (\error -> ReplaceTextErr { error = error }) (TsDecode.field "error" TsDecode.string) )
-        , ( "AcquireRemoteOk", TsDecode.map2 (\code peer -> AcquireRemoteOk { code = code, peer = peer }) (TsDecode.field "code" TsDecode.string) (TsDecode.field "peer" (TsDecode.map PeerHandle TsDecode.value)) )
-        , ( "AcquireRemoteErr", TsDecode.map2 (\code error -> AcquireRemoteErr { code = code, error = error }) (TsDecode.field "code" TsDecode.string) (TsDecode.field "error" TsDecode.string) )
-        , ( "RemoteReceived", TsDecode.map (\text -> RemoteReceived { text = text }) (TsDecode.field "text" TsDecode.string) )
-        , ( "RemoteLost", TsDecode.map (\code -> RemoteLost { code = code }) (TsDecode.field "code" TsDecode.string) )
-        , ( "AcquireRemoteCamOk", TsDecode.succeed AcquireRemoteCamOk )
-        , ( "AcquireRemoteCamErr", TsDecode.map (\error -> AcquireRemoteCamErr { error = error }) (TsDecode.field "error" TsDecode.string) )
+        , ( "AcquireRemoteOk", TsDecode.map2 (\code peer -> Remote (AcquireRemoteOk { code = code, peer = peer })) (TsDecode.field "code" TsDecode.string) (TsDecode.field "peer" (TsDecode.map PeerHandle TsDecode.value)) )
+        , ( "AcquireRemoteErr", TsDecode.map2 (\code error -> Remote (AcquireRemoteErr { code = code, error = error })) (TsDecode.field "code" TsDecode.string) (TsDecode.field "error" TsDecode.string) )
+        , ( "RemoteReceived", TsDecode.map (\text -> Remote (RemoteReceived { text = text })) (TsDecode.field "text" TsDecode.string) )
+        , ( "RemoteLost", TsDecode.map (\code -> Remote (RemoteLost { code = code })) (TsDecode.field "code" TsDecode.string) )
+        , ( "AcquireRemoteCamOk", TsDecode.succeed (Remote AcquireRemoteCamOk) )
+        , ( "AcquireRemoteCamErr", TsDecode.map (\error -> Remote (AcquireRemoteCamErr { error = error })) (TsDecode.field "error" TsDecode.string) )
         , ( "AcquireFolderOk", TsDecode.map2 (\folder name -> AcquireFolderOk { folder = folder, name = name }) (TsDecode.field "folder" (TsDecode.map FolderHandle TsDecode.value)) (TsDecode.field "name" TsDecode.string) )
-        , ( "AcquireFolderErr", TsDecode.map (\error -> AcquireFolderErr { error = error }) (TsDecode.field "error" (TsDecode.nullable TsDecode.string)) )
+        , ( "AcquireFolderErr", TsDecode.map (\cause -> AcquireFolderErr { cause = cause }) (TsDecode.field "cause" picker) )
         , ( "RecallFolderOk", TsDecode.map2 (\folder name -> RecallFolderOk { folder = folder, name = name }) (TsDecode.field "folder" (TsDecode.map FolderHandle TsDecode.value)) (TsDecode.field "name" TsDecode.string) )
-        , ( "RecallFolderErr", TsDecode.map (\error -> RecallFolderErr { error = error }) (TsDecode.field "error" (TsDecode.nullable TsDecode.string)) )
+        , ( "RecallFolderErr", TsDecode.map (\cause -> RecallFolderErr { cause = cause }) (TsDecode.field "cause" recall) )
         , ( "ListFolderOk", TsDecode.map2 (\name files -> ListFolderOk { name = name, files = files }) (TsDecode.field "name" TsDecode.string) (TsDecode.field "files" (TsDecode.list TsDecode.string)) )
-        , ( "ListFolderErr", TsDecode.map2 (\name error -> ListFolderErr { name = name, error = error }) (TsDecode.field "name" TsDecode.string) (TsDecode.field "error" (TsDecode.nullable TsDecode.string)) )
-        , ( "ReadFileOk", TsDecode.map2 (\name text -> ReadFileOk { name = name, text = text }) (TsDecode.field "name" TsDecode.string) (TsDecode.field "text" TsDecode.string) )
+        , ( "ListFolderErr", TsDecode.map2 (\name cause -> ListFolderErr { name = name, cause = cause }) (TsDecode.field "name" TsDecode.string) (TsDecode.field "cause" access) )
+        , ( "ReadFileOk", TsDecode.map3 (\file name text -> ReadFileOk { file = file, name = name, text = text }) (TsDecode.field "file" (TsDecode.map FileHandle TsDecode.value)) (TsDecode.field "name" TsDecode.string) (TsDecode.field "text" TsDecode.string) )
         , ( "ReadFileErr", TsDecode.map2 (\name error -> ReadFileErr { name = name, error = error }) (TsDecode.field "name" TsDecode.string) (TsDecode.field "error" TsDecode.string) )
         , ( "WriteFileOk", TsDecode.map (\name -> WriteFileOk { name = name }) (TsDecode.field "name" TsDecode.string) )
         , ( "WriteFileErr", TsDecode.map2 (\name error -> WriteFileErr { name = name, error = error }) (TsDecode.field "name" TsDecode.string) (TsDecode.field "error" TsDecode.string) )
-        , ( "SaveFileOk", TsDecode.map (\name -> SaveFileOk { name = name }) (TsDecode.field "name" (TsDecode.nullable TsDecode.string)) )
-        , ( "SaveFileErr", TsDecode.map (\error -> SaveFileErr { error = error }) (TsDecode.field "error" (TsDecode.nullable TsDecode.string)) )
+        , ( "SaveFileOk", TsDecode.map3 (\file name inside -> SaveFileOk { file = file, name = name, inside = inside }) (TsDecode.field "file" (TsDecode.map FileHandle TsDecode.value)) (TsDecode.field "name" TsDecode.string) (TsDecode.field "inside" TsDecode.bool) )
+        , ( "SaveFileErr", TsDecode.map (\cause -> SaveFileErr { cause = cause }) (TsDecode.field "cause" picker) )
+        , ( "RecallFileOk", TsDecode.map3 (\file name text -> RecallFileOk { file = file, name = name, text = text }) (TsDecode.field "file" (TsDecode.map FileHandle TsDecode.value)) (TsDecode.field "name" TsDecode.string) (TsDecode.field "text" TsDecode.string) )
+        , ( "RecallFileErr", TsDecode.map (\cause -> RecallFileErr { cause = cause }) (TsDecode.field "cause" reopen) )
+        ]
+
+
+picker : Decoder Picker
+picker =
+    TsDecode.discriminatedUnion "tag"
+        [ ( "Cancelled", TsDecode.succeed Cancelled )
+        , ( "PickerFailed", TsDecode.map PickerFailed (TsDecode.field "error" TsDecode.string) )
+        ]
+
+
+access : Decoder Access
+access =
+    TsDecode.discriminatedUnion "tag"
+        [ ( "Denied", TsDecode.succeed Denied )
+        , ( "AccessFailed", TsDecode.map AccessFailed (TsDecode.field "error" TsDecode.string) )
+        ]
+
+
+recall : Decoder Recall
+recall =
+    TsDecode.discriminatedUnion "tag"
+        [ ( "Forgotten", TsDecode.succeed Forgotten )
+        , ( "RecallFailed", TsDecode.map RecallFailed (TsDecode.field "error" TsDecode.string) )
+        ]
+
+
+reopen : Decoder Reopen
+reopen =
+    TsDecode.discriminatedUnion "tag"
+        [ ( "Unremembered", TsDecode.succeed Unremembered )
+        , ( "Ungranted", TsDecode.map Ungranted (TsDecode.field "name" TsDecode.string) )
+        , ( "Unreadable", TsDecode.map2 (\name error -> Unreadable { name = name, error = error }) (TsDecode.field "name" TsDecode.string) (TsDecode.field "error" TsDecode.string) )
+        , ( "ReopenFailed", TsDecode.map ReopenFailed (TsDecode.field "error" TsDecode.string) )
         ]
 
 

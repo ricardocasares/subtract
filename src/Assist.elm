@@ -58,7 +58,10 @@ comment caret code =
                                     ( True, Just words ) ->
                                         { taken | words = words :: taken.words }
 
-                                    _ ->
+                                    ( True, Nothing ) ->
+                                        { taken | open = False }
+
+                                    ( False, _ ) ->
                                         { taken | open = False }
                             )
                             { open = True, words = [] }

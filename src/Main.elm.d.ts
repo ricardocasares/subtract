@@ -17,14 +17,13 @@ export interface ElmApp {
 }
 
 export type FromElm =
+  | { tag: "ReleaseFile" }
+  | { tag: "RecallFile" }
   | {
       data: { folder: JsonValue | null; name: string; text: string };
       tag: "SaveFile";
     }
-  | {
-      data: { folder: JsonValue; name: string; text: string };
-      tag: "WriteFile";
-    }
+  | { data: { file: JsonValue; name: string; text: string }; tag: "WriteFile" }
   | { data: { folder: JsonValue; name: string }; tag: "ReadFile" }
   | { data: { folder: JsonValue; name: string }; tag: "ListFolder" }
   | { tag: "RecallFolder" }
@@ -131,17 +130,39 @@ export type ToElm =
   | { tag: "AcquireRemoteCamOk" }
   | { error: string; tag: "AcquireRemoteCamErr" }
   | { folder: JsonValue; name: string; tag: "AcquireFolderOk" }
-  | { error: string | null; tag: "AcquireFolderErr" }
+  | {
+      cause: { tag: "Cancelled" } | { error: string; tag: "PickerFailed" };
+      tag: "AcquireFolderErr";
+    }
   | { folder: JsonValue; name: string; tag: "RecallFolderOk" }
-  | { error: string | null; tag: "RecallFolderErr" }
+  | {
+      cause: { tag: "Forgotten" } | { error: string; tag: "RecallFailed" };
+      tag: "RecallFolderErr";
+    }
   | { files: string[]; name: string; tag: "ListFolderOk" }
-  | { error: string | null; name: string; tag: "ListFolderErr" }
-  | { name: string; tag: "ReadFileOk"; text: string }
+  | {
+      cause: { tag: "Denied" } | { error: string; tag: "AccessFailed" };
+      name: string;
+      tag: "ListFolderErr";
+    }
+  | { file: JsonValue; name: string; tag: "ReadFileOk"; text: string }
   | { error: string; name: string; tag: "ReadFileErr" }
   | { name: string; tag: "WriteFileOk" }
   | { error: string; name: string; tag: "WriteFileErr" }
-  | { name: string | null; tag: "SaveFileOk" }
-  | { error: string | null; tag: "SaveFileErr" };
+  | { file: JsonValue; inside: boolean; name: string; tag: "SaveFileOk" }
+  | {
+      cause: { tag: "Cancelled" } | { error: string; tag: "PickerFailed" };
+      tag: "SaveFileErr";
+    }
+  | { file: JsonValue; name: string; tag: "RecallFileOk"; text: string }
+  | {
+      cause:
+        | { tag: "Unremembered" }
+        | { name: string; tag: "Ungranted" }
+        | { error: string; name: string; tag: "Unreadable" }
+        | { error: string; tag: "ReopenFailed" };
+      tag: "RecallFileErr";
+    };
 
 export type Flags = { platform: "Mac" | "Other" };
 

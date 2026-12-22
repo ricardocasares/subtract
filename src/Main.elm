@@ -1,4 +1,4 @@
-module Main exposing (Cursors, Editor, Folder, Gpu, Help, Input, Link, Marks, Model, Msg(..), OpenAi, Page, Preference, Stream, Tap, Trap, init, main, update, view)
+module Main exposing (Cursors, Editor, File, Folder, Gpu, Help, Input, Link, Marks, Model, Msg(..), OpenAi, Page, Pick, Preference, Progress(..), Stream, Tap, Trap, init, main, update, view)
 
 import Assist
 import Browser
@@ -82,6 +82,8 @@ type alias Model =
     , platform : Interop.Platform
     , gpu : Gpu
     , folder : Folder
+    , file : File
+    , pick : Pick
     , openai : OpenAi
     , preference : Preference
     }
@@ -142,13 +144,17 @@ type Help
 
 type OpenAi
     = SignedOut
-    | Requesting
+    | SigningIn Step
+    | SignedIn Chosen
+    | Refused String
+
+
+type Step
+    = Requesting
     | Linking Codex.Code
     | Authenticating { code : Codex.Code, polls : Int, clipboard : Clipboard }
     | Exchanging
     | Fetching Codex.Session
-    | SignedIn Chosen
-    | Refused String
 
 
 type Clipboard
@@ -212,26 +218,37 @@ type alias Rendered =
 
 
 {-| A `Lapsed` folder was remembered and waits to be allowed again, a `Listing` one was asked for.
-Edits go to the `Synced` or `Unsynced` file, the others leave the code in the editor alone.
 -}
 type Folder
     = Shut
     | Barred String
     | Lapsed Remembered
     | Listing Remembered
-    | Mounted { handle : Interop.Folder, name : String, files : List String, file : File }
+    | Mounted { handle : Interop.Folder, name : String, files : List String }
 
 
 type alias Remembered =
-    { handle : Interop.Folder, name : String, file : Maybe String }
+    { handle : Interop.Folder, name : String }
 
 
+{-| Edits go to the draft while the file is `Unpicked` or `Dormant`, and to the `Synced` or
+`Unsynced` one. A `Dormant` file was remembered and waits to be allowed again.
+-}
 type File
     = Unpicked
+    | Dormant String
+    | Synced Attached
+    | Unsynced Attached String
+
+
+type Pick
+    = Unasked
     | Loading String
-    | Unread String String
-    | Synced String
-    | Unsynced String String
+    | Unread { name : String, error : String }
+
+
+type alias Attached =
+    { handle : Interop.File, name : String }
 
 
 type Draft
@@ -289,6 +306,7 @@ init flags url key =
                         , InteropPorts.fromElm (Interop.ReadLocalStorage { key = keys.session })
                         , InteropPorts.fromElm (Interop.ReadLocalStorage { key = keys.hud })
                         , InteropPorts.fromElm Interop.RecallFolder
+                        , InteropPorts.fromElm Interop.RecallFile
                         , Task.perform (\{ viewport } -> Resized (round viewport.width) (round viewport.height)) Browser.Dom.getViewport
                         , Maybe.withDefault Cmd.none (Maybe.map host code)
                         ]
@@ -324,6 +342,8 @@ init flags url key =
       , platform = saved.platform
       , gpu = Acquiring
       , folder = Shut
+      , file = Unpicked
+      , pick = Unasked
       , openai = SignedOut
       , preference = { model = Nothing, effort = Nothing, speed = Codex.Standard }
       }
@@ -341,9 +361,9 @@ host code =
     InteropPorts.fromElm (Interop.AcquireRemote { code = code, role = Interop.Host })
 
 
-keys : { settings : String, session : String, draft : String, good : String, hud : String, file : String }
+keys : { settings : String, session : String, draft : String, good : String, hud : String }
 keys =
-    { settings = "openai.settings", session = "openai.session", draft = "editor.draft", good = "editor.good", hud = "editor.hud", file = "editor.file" }
+    { settings = "openai.settings", session = "openai.session", draft = "editor.draft", good = "editor.good", hud = "editor.hud" }
 
 
 save : String -> String -> Cmd Msg
@@ -361,27 +381,35 @@ save key code =
         )
 
 
-write : Folder -> String -> Cmd Msg
-write folder code =
-    case folder of
-        Mounted { handle, file } ->
-            Maybe.withDefault Cmd.none
-                (Maybe.map (\name -> InteropPorts.fromElm (Interop.WriteFile { folder = handle, name = name, text = code })) (attached file))
+write : File -> String -> Cmd Msg
+write file code =
+    case file of
+        Unpicked ->
+            save keys.draft code
 
-        _ ->
-            Cmd.none
+        Dormant _ ->
+            save keys.draft code
+
+        Synced { handle, name } ->
+            InteropPorts.fromElm (Interop.WriteFile { file = handle, name = name, text = code })
+
+        Unsynced { handle, name } _ ->
+            InteropPorts.fromElm (Interop.WriteFile { file = handle, name = name, text = code })
 
 
-attached : File -> Maybe String
+attached : File -> Maybe Attached
 attached file =
     case file of
-        Synced name ->
-            Just name
+        Synced found ->
+            Just found
 
-        Unsynced name _ ->
-            Just name
+        Unsynced found _ ->
+            Just found
 
-        _ ->
+        Unpicked ->
+            Nothing
+
+        Dormant _ ->
             Nothing
 
 
@@ -391,16 +419,13 @@ named file =
         Unpicked ->
             Nothing
 
-        Loading name ->
+        Dormant name ->
             Just name
 
-        Unread name _ ->
+        Synced { name } ->
             Just name
 
-        Synced name ->
-            Just name
-
-        Unsynced name _ ->
+        Unsynced { name } _ ->
             Just name
 
 
@@ -413,7 +438,13 @@ remembered folder =
         Listing listing ->
             Just listing
 
-        _ ->
+        Shut ->
+            Nothing
+
+        Barred _ ->
+            Nothing
+
+        Mounted _ ->
             Nothing
 
 
@@ -447,31 +478,48 @@ scattered needle hay =
                 scattered needle after
 
 
-unsaved : Folder -> Maybe String
-unsaved folder =
-    case folder of
-        Shut ->
-            Nothing
-
-        Barred error ->
-            Just ("Folder: " ++ error)
-
-        Lapsed _ ->
-            Nothing
-
-        Listing _ ->
-            Nothing
-
-        Mounted { file } ->
-            case file of
-                Unread name error ->
+unsaved : Folder -> File -> Pick -> Maybe String
+unsaved folder file pick =
+    List.head
+        (List.filterMap identity
+            [ case pick of
+                Unread { name, error } ->
                     Just (name ++ ": " ++ error)
 
-                Unsynced name error ->
-                    Just (name ++ ": " ++ error)
-
-                _ ->
+                Unasked ->
                     Nothing
+
+                Loading _ ->
+                    Nothing
+            , case file of
+                Unsynced { name } error ->
+                    Just (name ++ ": " ++ error)
+
+                Unpicked ->
+                    Nothing
+
+                Dormant _ ->
+                    Nothing
+
+                Synced _ ->
+                    Nothing
+            , case folder of
+                Barred error ->
+                    Just ("Folder: " ++ error)
+
+                Shut ->
+                    Nothing
+
+                Lapsed _ ->
+                    Nothing
+
+                Listing _ ->
+                    Nothing
+
+                Mounted _ ->
+                    Nothing
+            ]
+        )
 
 
 shader : String
@@ -745,7 +793,13 @@ sync used input =
                 Open _ ->
                     ( input, Keep )
 
-        _ ->
+        ( False, Off ) ->
+            ( input, Keep )
+
+        ( True, Off ) ->
+            ( input, Keep )
+
+        ( True, Unlisted _ ) ->
             ( input, Keep )
 
 
@@ -755,7 +809,13 @@ drop flow =
         Open handle ->
             Release handle
 
-        _ ->
+        Closed ->
+            Keep
+
+        Opening ->
+            Keep
+
+        Failed _ ->
             Keep
 
 
@@ -765,7 +825,10 @@ listed order devices input =
         Picked picked ->
             ( turn order (Just picked.device.id) devices, drop picked.stream )
 
-        _ ->
+        Off ->
+            ( turn order Nothing devices, Keep )
+
+        Unlisted _ ->
             ( turn order Nothing devices, Keep )
 
 
@@ -780,8 +843,11 @@ turn order current devices =
                 Picked picked ->
                     Picked { picked | place = List.length devices + 1 - picked.place }
 
-                input ->
-                    input
+                Off ->
+                    Off
+
+                Unlisted error ->
+                    Unlisted error
 
 
 next : Maybe String -> Int -> List { id : String, label : String } -> Input handle
@@ -805,14 +871,27 @@ opened : String -> handle -> Input handle -> ( Input handle, Action handle )
 opened device handle input =
     case input of
         Picked picked ->
-            case ( picked.stream, picked.device.id == device ) of
-                ( Opening, True ) ->
-                    ( Picked { picked | stream = Open handle }, Keep )
+            if picked.device.id /= device then
+                ( input, Release handle )
 
-                _ ->
-                    ( input, Release handle )
+            else
+                case picked.stream of
+                    Opening ->
+                        ( Picked { picked | stream = Open handle }, Keep )
 
-        _ ->
+                    Closed ->
+                        ( input, Release handle )
+
+                    Open _ ->
+                        ( input, Release handle )
+
+                    Failed _ ->
+                        ( input, Release handle )
+
+        Off ->
+            ( input, Release handle )
+
+        Unlisted _ ->
             ( input, Release handle )
 
 
@@ -820,14 +899,27 @@ refused : String -> String -> Input handle -> Input handle
 refused device error input =
     case input of
         Picked picked ->
-            case ( picked.stream, picked.device.id == device ) of
-                ( Opening, True ) ->
-                    Picked { picked | stream = Failed error }
+            if picked.device.id /= device then
+                input
 
-                _ ->
-                    input
+            else
+                case picked.stream of
+                    Opening ->
+                        Picked { picked | stream = Failed error }
 
-        _ ->
+                    Closed ->
+                        input
+
+                    Open _ ->
+                        input
+
+                    Failed _ ->
+                        input
+
+        Off ->
+            input
+
+        Unlisted _ ->
             input
 
 
@@ -835,14 +927,27 @@ lost : String -> Input handle -> ( Input handle, Action handle )
 lost device input =
     case input of
         Picked picked ->
-            case ( picked.stream, picked.device.id == device ) of
-                ( Open handle, True ) ->
-                    ( Picked { picked | stream = Failed "The device was disconnected." }, Release handle )
+            if picked.device.id /= device then
+                ( input, Keep )
 
-                _ ->
-                    ( input, Keep )
+            else
+                case picked.stream of
+                    Open handle ->
+                        ( Picked { picked | stream = Failed "The device was disconnected." }, Release handle )
 
-        _ ->
+                    Closed ->
+                        ( input, Keep )
+
+                    Opening ->
+                        ( input, Keep )
+
+                    Failed _ ->
+                        ( input, Keep )
+
+        Off ->
+            ( input, Keep )
+
+        Unlisted _ ->
             ( input, Keep )
 
 
@@ -917,7 +1022,13 @@ settle model =
                 ( False, Open { handle } ) ->
                     ( Closed, InteropPorts.fromElm (Interop.ReleaseTab { tab = handle }) )
 
-                ( False, _ ) ->
+                ( False, Closed ) ->
+                    ( Closed, Cmd.none )
+
+                ( False, Opening ) ->
+                    ( Closed, Cmd.none )
+
+                ( False, Failed _ ) ->
                     ( Closed, Cmd.none )
 
                 ( True, _ ) ->
@@ -934,12 +1045,12 @@ usage gpu =
                 Just { uniforms, bindings } ->
                     let
                         sound =
-                            List.any (\{ source } -> source == Uniform.TabVolume || source == Uniform.TabBands) uniforms
+                            List.any (\{ source } -> source == Uniform.Feed Uniform.TabVolume || source == Uniform.Feed Uniform.TabBands) uniforms
                                 || List.any (\{ resource } -> resource == Uniform.TabSpectrum) bindings
                     in
                     { cam = List.any (\{ resource } -> resource == Uniform.CamFrame) bindings
                     , mic =
-                        List.any (\{ source } -> source == Uniform.MicVolume || source == Uniform.MicBands) uniforms
+                        List.any (\{ source } -> source == Uniform.Feed Uniform.MicVolume || source == Uniform.Feed Uniform.MicBands) uniforms
                             || List.any (\{ resource } -> resource == Uniform.MicSpectrum) bindings
                     , tab = sound || List.any (\{ resource } -> resource == Uniform.TabFrame) bindings
                     , sound = sound
@@ -949,7 +1060,10 @@ usage gpu =
                 Nothing ->
                     { cam = False, mic = False, tab = False, sound = False, remote = False }
 
-        _ ->
+        Acquiring ->
+            { cam = False, mic = False, tab = False, sound = False, remote = False }
+
+        Unavailable _ ->
             { cam = False, mic = False, tab = False, sound = False, remote = False }
 
 
@@ -1025,16 +1139,16 @@ controls gpu =
     List.foldl
         (\{ source } used ->
             case source of
-                Uniform.Switch number ->
+                Uniform.Control (Uniform.Switch number) ->
                     { used | switches = Set.insert number used.switches }
 
-                Uniform.Slider number ->
+                Uniform.Control (Uniform.Slider number) ->
                     { used | sliders = Set.insert number used.sliders }
 
-                Uniform.Pad finger ->
+                Uniform.Control (Uniform.Pad finger) ->
                     { used | pads = Set.insert finger used.pads }
 
-                _ ->
+                Uniform.Feed _ ->
                     used
         )
         { switches = Set.empty, sliders = Set.empty, pads = Set.empty }
@@ -1042,7 +1156,10 @@ controls gpu =
             Acquired { rendered } ->
                 Maybe.withDefault [] (Maybe.map .uniforms rendered)
 
-            _ ->
+            Acquiring ->
+                []
+
+            Unavailable _ ->
                 []
         )
 
@@ -1065,7 +1182,16 @@ bind model =
                                 Linked peer Filmed ->
                                     Just { bound | peers = { binding = binding, peer = peer } :: bound.peers }
 
-                                _ ->
+                                Linked _ Blank ->
+                                    Nothing
+
+                                Unlinked ->
+                                    Nothing
+
+                                Hosting _ ->
+                                    Nothing
+
+                                Paused _ ->
                                     Nothing
 
                         Uniform.MicSpectrum ->
@@ -1119,6 +1245,7 @@ type Msg
     | NewPressed
     | SavePressed
     | SaveAsPressed
+    | ReopenPressed
     | RevertPressed
     | ResetPressed
     | ResetReady { code : String, caret : Int }
@@ -1126,12 +1253,7 @@ type Msg
     | HelpPressed
     | HelpDismissed
     | OpenAiPressed
-    | CodePressed
-    | GotCode (Result String Codex.Code)
-    | PollDue
-    | Polled (Result String (Maybe Codex.Grant))
-    | GotSession (Result String Codex.Session)
-    | GotModels (Result String (List Codex.Model))
+    | SignInMsg Progress
     | Restored String Time.Posix
     | ModelPicked Codex.Model
     | EffortPicked String
@@ -1154,14 +1276,23 @@ type Msg
     | GotInterop (Result Decode.Error Interop.ToElm)
 
 
+type Progress
+    = CodePressed
+    | GotCode (Result String Codex.Code)
+    | PollDue
+    | Polled (Result String (Maybe Codex.Grant))
+    | GotSession (Result String Codex.Session)
+    | GotModels (Result String (List Codex.Model))
+
+
 update : Msg -> Model -> ( Model, Cmd Msg )
 update msg model =
     case ( model.page, msg ) of
         ( Controller remote, RemoteMsg sent ) ->
             Tuple.mapBoth (\moved -> { model | page = Controller moved }) (Cmd.map RemoteMsg) (Remote.update model.key sent remote)
 
-        ( Controller remote, GotInterop (Ok incoming) ) ->
-            Tuple.mapBoth (\moved -> { model | page = Controller moved }) (Cmd.map RemoteMsg) (Remote.update model.key (Remote.GotInterop incoming) remote)
+        ( Controller remote, GotInterop (Ok (Interop.Remote event)) ) ->
+            Tuple.mapBoth (\moved -> { model | page = Controller moved }) (Cmd.map RemoteMsg) (Remote.update model.key (Remote.GotInterop event) remote)
 
         ( Controller _, _ ) ->
             ( model, Cmd.none )
@@ -1179,7 +1310,13 @@ update msg model =
                     else
                         ( moved, cmd )
 
-                _ ->
+                Unlinked ->
+                    ( moved, cmd )
+
+                Hosting _ ->
+                    ( moved, cmd )
+
+                Paused _ ->
                     ( moved, cmd )
 
 
@@ -1199,63 +1336,7 @@ react msg model =
                 ( model, Cmd.none )
 
             else
-                let
-                    moved =
-                        { model
-                            | code = code
-                            , trap = Trapped
-                            , cursors =
-                                case marked code model.cursors of
-                                    Just _ ->
-                                        model.cursors
-
-                                    Nothing ->
-                                        Single
-                        }
-
-                    changed =
-                        case assist model.openai of
-                            Declined _ ->
-                                assisted Resting moved
-
-                            Proposed proposal ->
-                                if patched proposal == code then
-                                    assisted Resting moved
-
-                                else
-                                    moved
-
-                            _ ->
-                                moved
-
-                    landed =
-                        case assist model.openai of
-                            Proposed proposal ->
-                                if patched proposal == code then
-                                    reveal ("line-" ++ String.fromInt (Cursor.position proposal.plan.from code).line)
-
-                                else
-                                    Cmd.none
-
-                            _ ->
-                                Cmd.none
-                in
-                case model.gpu of
-                    Acquired acquired ->
-                        ( { changed
-                            | gpu =
-                                case acquired.draft of
-                                    Invalid _ ->
-                                        model.gpu
-
-                                    _ ->
-                                        Acquired { acquired | draft = Checking }
-                          }
-                        , Cmd.batch [ compile acquired.handle code, save keys.draft code, write model.folder code, landed ]
-                        )
-
-                    _ ->
-                        ( changed, Cmd.batch [ save keys.draft code, write model.folder code, landed ] )
+                Tuple.mapSecond (\cmd -> Cmd.batch [ cmd, write model.file code ]) (recode code model)
 
         Unwound code ->
             let
@@ -1323,7 +1404,10 @@ react msg model =
                     ( [], Just found ) ->
                         ( { model | cursors = Single }, select found )
 
-                    _ ->
+                    ( [], Nothing ) ->
+                        ( model, Cmd.none )
+
+                    ( _ :: _, _ ) ->
                         ( model, Cmd.none )
 
         SearchPressed { value, start } ->
@@ -1359,7 +1443,10 @@ react msg model =
                         Nothing ->
                             ( model, Cmd.none )
 
-                _ ->
+                Single ->
+                    ( model, Cmd.none )
+
+                Multiple _ ->
                     ( model, Cmd.none )
 
         Revealed ->
@@ -1376,44 +1463,73 @@ react msg model =
                 Asking _ ->
                     ( assisted Resting model, Http.cancel "openai" )
 
-                _ ->
+                Resting ->
+                    ( model, Cmd.none )
+
+                Proposed _ ->
+                    ( model, Cmd.none )
+
+                Declined _ ->
                     ( model, Cmd.none )
 
         AskPressed asked ->
-            case ( assist model.openai, asked.prompt, model.openai ) of
-                ( Asking _, _, _ ) ->
-                    update CancelPressed model
+            let
+                unsigned =
+                    case asked.prompt of
+                        Just _ ->
+                            ( { model | openai = Refused "Sign in to Open AI first." }, Cmd.none )
 
-                ( _, Nothing, _ ) ->
-                    ( model, Cmd.none )
+                        Nothing ->
+                            ( model, Cmd.none )
+            in
+            case model.openai of
+                SignedIn chosen ->
+                    let
+                        answer =
+                            case asked.prompt of
+                                Just prompt ->
+                                    ( assisted (Asking asked.code) model
+                                    , ask GotPatches
+                                        (Assist.ask
+                                            { session = chosen.session
+                                            , model = chosen.model.slug
+                                            , effort = chosen.effort
+                                            , speed =
+                                                case chosen.model.fastest of
+                                                    Codex.Fast ->
+                                                        chosen.speed
 
-                ( _, Just prompt, SignedIn chosen ) ->
-                    ( assisted (Asking asked.code) model
-                    , ask GotPatches
-                        (Assist.ask
-                            { session = chosen.session
-                            , model = chosen.model.slug
-                            , effort = chosen.effort
-                            , speed =
-                                case chosen.model.fastest of
-                                    Codex.Fast ->
-                                        chosen.speed
+                                                    Codex.Standard ->
+                                                        Codex.Standard
+                                            , prompt = prompt
+                                            , code = asked.code
+                                            }
+                                        )
+                                    )
 
-                                    Codex.Standard ->
-                                        Codex.Standard
-                            , prompt = prompt
-                            , code = asked.code
-                            }
-                        )
-                    )
+                                Nothing ->
+                                    ( model, Cmd.none )
+                    in
+                    case chosen.assist of
+                        Asking _ ->
+                            update CancelPressed model
 
-                ( _, Just _, SignedOut ) ->
-                    ( { model | openai = Refused "Sign in to Open AI first." }, Cmd.none )
+                        Resting ->
+                            answer
 
-                ( _, Just _, Refused _ ) ->
-                    ( { model | openai = Refused "Sign in to Open AI first." }, Cmd.none )
+                        Proposed _ ->
+                            answer
 
-                _ ->
+                        Declined _ ->
+                            answer
+
+                SignedOut ->
+                    unsigned
+
+                Refused _ ->
+                    unsigned
+
+                SigningIn _ ->
                     ( model, Cmd.none )
 
         GotPatches result ->
@@ -1428,7 +1544,13 @@ react msg model =
                         Err error ->
                             ( assisted (Declined error) model, Cmd.none )
 
-                _ ->
+                Resting ->
+                    ( model, Cmd.none )
+
+                Proposed _ ->
+                    ( model, Cmd.none )
+
+                Declined _ ->
                     ( model, Cmd.none )
 
         PatchesPlaced ->
@@ -1440,7 +1562,13 @@ react msg model =
                     else
                         ( assisted (Declined "The code changed since asking.") model, Cmd.none )
 
-                _ ->
+                Resting ->
+                    ( model, Cmd.none )
+
+                Asking _ ->
+                    ( model, Cmd.none )
+
+                Declined _ ->
                     ( model, Cmd.none )
 
         RenderPressed ->
@@ -1450,10 +1578,22 @@ react msg model =
                         Valid pipeline ->
                             launch acquired model.code pipeline model
 
-                        _ ->
+                        Checking ->
                             ( { model | gpu = Acquired { acquired | draft = Rendering } }, Cmd.none )
 
-                _ ->
+                        Rendering ->
+                            ( model, Cmd.none )
+
+                        Invalid _ ->
+                            ( model, Cmd.none )
+
+                ( Acquired _, False ) ->
+                    ( model, Cmd.none )
+
+                ( Acquiring, _ ) ->
+                    ( model, Cmd.none )
+
+                ( Unavailable _, _ ) ->
                     ( model, Cmd.none )
 
         Ticked delta ->
@@ -1488,34 +1628,34 @@ react msg model =
                                             (\{ offset, scalar, count, source } ->
                                                 Maybe.map (\values -> { offset = offset, scalar = scalar, values = List.take count values })
                                                     (case source of
-                                                        Uniform.Mouse ->
+                                                        Uniform.Feed Uniform.Mouse ->
                                                             Just [ model.mouse.x, model.mouse.y ]
 
-                                                        Uniform.Resolution ->
+                                                        Uniform.Feed Uniform.Resolution ->
                                                             Just [ toFloat viewport.width, toFloat viewport.height ]
 
-                                                        Uniform.Time ->
+                                                        Uniform.Feed Uniform.Time ->
                                                             Just [ time ]
 
-                                                        Uniform.MicVolume ->
+                                                        Uniform.Feed Uniform.MicVolume ->
                                                             Nothing
 
-                                                        Uniform.MicBands ->
+                                                        Uniform.Feed Uniform.MicBands ->
                                                             Nothing
 
-                                                        Uniform.TabVolume ->
+                                                        Uniform.Feed Uniform.TabVolume ->
                                                             Nothing
 
-                                                        Uniform.TabBands ->
+                                                        Uniform.Feed Uniform.TabBands ->
                                                             Nothing
 
-                                                        Uniform.Bpm ->
+                                                        Uniform.Feed Uniform.Bpm ->
                                                             Just [ model.tap.bpm ]
 
-                                                        Uniform.Beat ->
+                                                        Uniform.Feed Uniform.Beat ->
                                                             Just [ beat ]
 
-                                                        Uniform.Switch number ->
+                                                        Uniform.Control (Uniform.Switch number) ->
                                                             Just
                                                                 [ if Set.member number model.switches then
                                                                     1
@@ -1524,7 +1664,7 @@ react msg model =
                                                                     0
                                                                 ]
 
-                                                        Uniform.Pad finger ->
+                                                        Uniform.Control (Uniform.Pad finger) ->
                                                             Just
                                                                 (case Dict.get finger model.pads of
                                                                     Just { x, y, held } ->
@@ -1541,7 +1681,7 @@ react msg model =
                                                                         [ 0.5, 0.5, 0 ]
                                                                 )
 
-                                                        Uniform.Slider number ->
+                                                        Uniform.Control (Uniform.Slider number) ->
                                                             Just [ Maybe.withDefault 0 (Dict.get number model.sliders) ]
                                                     )
                                             )
@@ -1559,7 +1699,13 @@ react msg model =
                         Nothing ->
                             Cmd.none
 
-                _ ->
+                ( Acquired _, Nothing ) ->
+                    Cmd.none
+
+                ( Acquiring, _ ) ->
+                    Cmd.none
+
+                ( Unavailable _, _ ) ->
                     Cmd.none
             )
 
@@ -1583,7 +1729,13 @@ react msg model =
                 ( True, Failed _ ) ->
                     ( { model | tab = Opening }, InteropPorts.fromElm Interop.AcquireTab )
 
-                _ ->
+                ( False, Closed ) ->
+                    ( model, Cmd.none )
+
+                ( False, Failed _ ) ->
+                    ( model, Cmd.none )
+
+                ( _, Opening ) ->
                     ( model, Cmd.none )
 
         Tapped at ->
@@ -1625,53 +1777,71 @@ react msg model =
         NewPressed ->
             let
                 ( started, cmd ) =
-                    replace { code = shader, caret = 0 }
-                        { model
-                            | folder =
-                                case model.folder of
-                                    Mounted mounted ->
-                                        Mounted { mounted | file = Unpicked }
-
-                                    _ ->
-                                        model.folder
-                        }
+                    replace { code = shader, caret = 0 } { model | file = Unpicked, pick = Unasked }
             in
-            ( started, Cmd.batch [ cmd, InteropPorts.fromElm (Interop.WriteLocalStorage { key = keys.file, value = Nothing }) ] )
+            ( started, Cmd.batch [ cmd, InteropPorts.fromElm Interop.ReleaseFile ] )
 
         SavePressed ->
-            case model.folder of
-                Mounted { file } ->
-                    if file == Unpicked then
-                        react SaveAsPressed model
+            case model.file of
+                Synced _ ->
+                    ( model, write model.file model.code )
 
-                    else
-                        ( model, write model.folder model.code )
+                Unsynced _ _ ->
+                    ( model, write model.file model.code )
 
-                Listing _ ->
-                    ( model, Cmd.none )
+                Dormant _ ->
+                    case model.pick of
+                        Loading _ ->
+                            ( model, Cmd.none )
 
-                _ ->
-                    react SaveAsPressed model
+                        Unasked ->
+                            react ReopenPressed model
+
+                        Unread _ ->
+                            react ReopenPressed model
+
+                Unpicked ->
+                    case model.pick of
+                        Loading _ ->
+                            ( model, Cmd.none )
+
+                        Unasked ->
+                            react SaveAsPressed model
+
+                        Unread _ ->
+                            react SaveAsPressed model
 
         SaveAsPressed ->
             ( model
             , InteropPorts.fromElm
                 (Interop.SaveFile
-                    (case model.folder of
-                        Mounted mounted ->
-                            { folder = Just mounted.handle
-                            , name =
-                                named mounted.file
-                                    |> Maybe.andThen (String.split "/" >> List.reverse >> List.head)
-                                    |> Maybe.withDefault "shader.wgsl"
-                            , text = model.code
-                            }
+                    { folder =
+                        case model.folder of
+                            Mounted mounted ->
+                                Just mounted.handle
 
-                        _ ->
-                            { folder = Nothing, name = "shader.wgsl", text = model.code }
-                    )
+                            Shut ->
+                                Nothing
+
+                            Barred _ ->
+                                Nothing
+
+                            Lapsed _ ->
+                                Nothing
+
+                            Listing _ ->
+                                Nothing
+                    , name =
+                        named model.file
+                            |> Maybe.andThen (String.split "/" >> List.reverse >> List.head)
+                            |> Maybe.withDefault "shader.wgsl"
+                    , text = model.code
+                    }
                 )
             )
+
+        ReopenPressed ->
+            ( model, InteropPorts.fromElm Interop.RecallFile )
 
         HidePressed ->
             case model.editor of
@@ -1707,99 +1877,46 @@ react msg model =
         OpenAiPressed ->
             case model.openai of
                 SignedOut ->
-                    ( { model | openai = Requesting }, ask GotCode Codex.askCode )
+                    ( { model | openai = SigningIn Requesting }, ask (GotCode >> SignInMsg) Codex.askCode )
 
                 Refused _ ->
-                    ( { model | openai = Requesting }, ask GotCode Codex.askCode )
+                    ( { model | openai = SigningIn Requesting }, ask (GotCode >> SignInMsg) Codex.askCode )
 
-                _ ->
+                SigningIn _ ->
                     ( model, Cmd.none )
 
-        GotCode result ->
-            case ( model.openai, result ) of
-                ( Requesting, Ok code ) ->
-                    ( { model | openai = Linking code }, Cmd.none )
-
-                ( Requesting, Err error ) ->
-                    ( { model | openai = Refused error }, Cmd.none )
-
-                _ ->
+                SignedIn _ ->
                     ( model, Cmd.none )
 
-        CodePressed ->
+        SignInMsg progress ->
             case model.openai of
-                Linking code ->
-                    ( { model | openai = Authenticating { code = code, polls = ceiling (15 * 60 / code.interval), clipboard = Copying } }
-                    , Cmd.batch [ InteropPorts.fromElm (Interop.Copy { text = code.user }), wait code ]
-                    )
+                SigningIn step ->
+                    advance progress step model
 
-                _ ->
+                SignedOut ->
                     ( model, Cmd.none )
 
-        PollDue ->
-            case model.openai of
-                Authenticating { code } ->
-                    ( model, ask Polled (Codex.poll code) )
-
-                _ ->
+                SignedIn _ ->
                     ( model, Cmd.none )
 
-        Polled result ->
-            case ( model.openai, result ) of
-                ( Authenticating ({ code, polls } as authenticating), Ok Nothing ) ->
-                    if polls <= 1 then
-                        ( { model | openai = Refused "The code expired." }, Cmd.none )
-
-                    else
-                        ( { model | openai = Authenticating { authenticating | polls = polls - 1 } }, wait code )
-
-                ( Authenticating _, Ok (Just grant) ) ->
-                    ( { model | openai = Exchanging }, ask GotSession (Codex.exchange grant) )
-
-                ( Authenticating _, Err error ) ->
-                    ( { model | openai = Refused error }, Cmd.none )
-
-                _ ->
-                    ( model, Cmd.none )
-
-        GotSession result ->
-            case ( model.openai, result ) of
-                ( Exchanging, Ok session ) ->
-                    ( { model | openai = Fetching session }
-                    , Cmd.batch
-                        [ InteropPorts.fromElm (Interop.WriteLocalStorage { key = keys.session, value = Just (Codex.encode session) })
-                        , ask GotModels (Codex.models session)
-                        ]
-                    )
-
-                ( Exchanging, Err error ) ->
-                    ( { model | openai = Refused error }, Cmd.none )
-
-                _ ->
-                    ( model, Cmd.none )
-
-        GotModels result ->
-            case ( model.openai, result ) of
-                ( Fetching session, Ok models ) ->
-                    case List.filter (\{ slug } -> Just slug == model.preference.model) models ++ models of
-                        chosen :: _ ->
-                            ( { model | openai = SignedIn { session = session, models = models, model = chosen, effort = level model.preference.effort chosen, speed = model.preference.speed, assist = Resting } }, Cmd.none )
-
-                        [] ->
-                            ( { model | openai = Refused "No models to pick." }, Cmd.none )
-
-                ( Fetching _, Err error ) ->
-                    ( { model | openai = Refused error }, Cmd.none )
-
-                _ ->
+                Refused _ ->
                     ( model, Cmd.none )
 
         Restored stored now ->
             case ( model.openai, Codex.decode now stored ) of
                 ( SignedOut, Ok session ) ->
-                    ( { model | openai = Fetching session }, ask GotModels (Codex.models session) )
+                    ( { model | openai = SigningIn (Fetching session) }, ask (GotModels >> SignInMsg) (Codex.models session) )
 
-                _ ->
+                ( SignedOut, Err _ ) ->
+                    ( model, Cmd.none )
+
+                ( SigningIn _, _ ) ->
+                    ( model, Cmd.none )
+
+                ( SignedIn _, _ ) ->
+                    ( model, Cmd.none )
+
+                ( Refused _, _ ) ->
                     ( model, Cmd.none )
 
         ModelPicked picked ->
@@ -1829,7 +1946,20 @@ react msg model =
             )
 
         GotInterop (Ok (Interop.AcquireGpuOk { gpu })) ->
-            ( { model | gpu = Acquired { handle = gpu, rendered = Nothing, draft = Checking } }
+            ( { model
+                | gpu =
+                    Acquired
+                        { handle = gpu
+                        , rendered = Nothing
+                        , draft =
+                            case attached model.file of
+                                Just _ ->
+                                    Rendering
+
+                                Nothing ->
+                                    Checking
+                        }
+              }
             , compile gpu model.good
             )
 
@@ -1863,7 +1993,10 @@ react msg model =
                         ( False, Just _, _ ) ->
                             ( model, Cmd.none )
 
-                _ ->
+                Acquiring ->
+                    ( model, Cmd.none )
+
+                Unavailable _ ->
                     ( model, Cmd.none )
 
         GotInterop (Ok (Interop.CompileShaderErr { code, error, faults })) ->
@@ -1878,7 +2011,10 @@ react msg model =
                     else
                         ( model, Cmd.none )
 
-                _ ->
+                ( Acquiring, _ ) ->
+                    ( model, Cmd.none )
+
+                ( Unavailable _, _ ) ->
                     ( model, Cmd.none )
 
         -- A lost device can't be used again, a new one can be acquired.
@@ -1938,7 +2074,13 @@ react msg model =
                 Opening ->
                     ( { model | tab = Open { handle = shared.tab, audio = shared.audio } }, Cmd.none )
 
-                _ ->
+                Closed ->
+                    ( model, InteropPorts.fromElm (Interop.ReleaseTab { tab = shared.tab }) )
+
+                Open _ ->
+                    ( model, InteropPorts.fromElm (Interop.ReleaseTab { tab = shared.tab }) )
+
+                Failed _ ->
                     ( model, InteropPorts.fromElm (Interop.ReleaseTab { tab = shared.tab }) )
 
         GotInterop (Ok (Interop.AcquireTabErr { error })) ->
@@ -1946,7 +2088,13 @@ react msg model =
                 Opening ->
                     ( { model | tab = Failed error }, Cmd.none )
 
-                _ ->
+                Closed ->
+                    ( model, Cmd.none )
+
+                Open _ ->
+                    ( model, Cmd.none )
+
+                Failed _ ->
                     ( model, Cmd.none )
 
         GotInterop (Ok Interop.TabLost) ->
@@ -1954,7 +2102,13 @@ react msg model =
                 Open { handle } ->
                     ( { model | tab = Closed }, InteropPorts.fromElm (Interop.ReleaseTab { tab = handle }) )
 
-                _ ->
+                Closed ->
+                    ( model, Cmd.none )
+
+                Opening ->
+                    ( model, Cmd.none )
+
+                Failed _ ->
                     ( model, Cmd.none )
 
         GotInterop (Ok (Interop.ReadLocalStorageOk stored)) ->
@@ -1963,7 +2117,10 @@ react msg model =
                     Just (Ok decoded) ->
                         ( { model | preference = decoded }, Cmd.none )
 
-                    _ ->
+                    Just (Err _) ->
+                        ( model, Cmd.none )
+
+                    Nothing ->
                         ( model, Cmd.none )
 
             else if stored.key == keys.session then
@@ -1982,16 +2139,6 @@ react msg model =
             else if stored.key == keys.good then
                 ( { model | good = Maybe.withDefault model.good stored.value }, acquire )
 
-            else if stored.key == keys.file then
-                case model.folder of
-                    Lapsed lapsed ->
-                        ( { model | folder = Lapsed { lapsed | file = stored.value } }
-                        , InteropPorts.fromElm (Interop.ListFolder { folder = lapsed.handle, name = lapsed.name })
-                        )
-
-                    _ ->
-                        ( model, Cmd.none )
-
             else if stored.key == keys.hud then
                 ( { model | hud = stored.value |> Maybe.andThen String.toInt |> Maybe.map (clamp 0 100) |> Maybe.withDefault model.hud }, Cmd.none )
 
@@ -2004,14 +2151,6 @@ react msg model =
 
             else if key == keys.good then
                 ( model, acquire )
-
-            else if key == keys.file then
-                case model.folder of
-                    Lapsed lapsed ->
-                        ( model, InteropPorts.fromElm (Interop.ListFolder { folder = lapsed.handle, name = lapsed.name }) )
-
-                    _ ->
-                        ( model, Cmd.none )
 
             else
                 ( model, Cmd.none )
@@ -2040,7 +2179,13 @@ react msg model =
                     else
                         ( model, Cmd.none )
 
-                _ ->
+                Resting ->
+                    ( model, Cmd.none )
+
+                Asking _ ->
+                    ( model, Cmd.none )
+
+                Declined _ ->
                     ( model, Cmd.none )
 
         FolderPressed ->
@@ -2049,11 +2194,20 @@ react msg model =
         FilePicked name ->
             case model.folder of
                 Mounted mounted ->
-                    ( { model | folder = Mounted { mounted | file = Loading name }, help = Dismissed }
+                    ( { model | pick = Loading name, help = Dismissed }
                     , InteropPorts.fromElm (Interop.ReadFile { folder = mounted.handle, name = name })
                     )
 
-                _ ->
+                Shut ->
+                    ( model, Cmd.none )
+
+                Barred _ ->
+                    ( model, Cmd.none )
+
+                Lapsed _ ->
+                    ( model, Cmd.none )
+
+                Listing _ ->
                     ( model, Cmd.none )
 
         FileShown ->
@@ -2072,7 +2226,10 @@ react msg model =
                 Listing _ ->
                     ( model, Cmd.none )
 
-                _ ->
+                Shut ->
+                    react FolderPressed model
+
+                Barred _ ->
                     react FolderPressed model
 
         FinderTyped query ->
@@ -2080,7 +2237,10 @@ react msg model =
                 Finding _ ->
                     ( { model | help = Finding { query = query, place = 0 } }, Cmd.none )
 
-                _ ->
+                Summoned ->
+                    ( model, Cmd.none )
+
+                Dismissed ->
                     ( model, Cmd.none )
 
         FinderMoved step ->
@@ -2092,7 +2252,22 @@ react msg model =
                     in
                     ( { model | help = Finding { query = query, place = moved } }, within "finder-files" ("finder-file-" ++ String.fromInt moved) )
 
-                _ ->
+                ( Finding _, Shut ) ->
+                    ( model, Cmd.none )
+
+                ( Finding _, Barred _ ) ->
+                    ( model, Cmd.none )
+
+                ( Finding _, Lapsed _ ) ->
+                    ( model, Cmd.none )
+
+                ( Finding _, Listing _ ) ->
+                    ( model, Cmd.none )
+
+                ( Summoned, _ ) ->
+                    ( model, Cmd.none )
+
+                ( Dismissed, _ ) ->
                     ( model, Cmd.none )
 
         FinderEntered ->
@@ -2105,20 +2280,32 @@ react msg model =
                         [] ->
                             ( model, Cmd.none )
 
-                _ ->
+                ( Finding _, Shut ) ->
+                    ( model, Cmd.none )
+
+                ( Finding _, Barred _ ) ->
+                    ( model, Cmd.none )
+
+                ( Finding _, Lapsed _ ) ->
+                    ( model, Cmd.none )
+
+                ( Finding _, Listing _ ) ->
+                    ( model, Cmd.none )
+
+                ( Summoned, _ ) ->
+                    ( model, Cmd.none )
+
+                ( Dismissed, _ ) ->
                     ( model, Cmd.none )
 
         GotInterop (Ok (Interop.AcquireFolderOk { folder, name })) ->
-            ( { model | folder = Listing { handle = folder, name = name, file = Nothing } }
-            , Cmd.batch
-                [ InteropPorts.fromElm (Interop.ListFolder { folder = folder, name = name })
-                , InteropPorts.fromElm (Interop.WriteLocalStorage { key = keys.file, value = Nothing })
-                ]
+            ( { model | folder = Listing { handle = folder, name = name } }
+            , InteropPorts.fromElm (Interop.ListFolder { folder = folder, name = name })
             )
 
         GotInterop (Ok (Interop.RecallFolderOk { folder, name })) ->
-            ( { model | folder = Lapsed { handle = folder, name = name, file = Nothing } }
-            , InteropPorts.fromElm (Interop.ReadLocalStorage { key = keys.file })
+            ( { model | folder = Lapsed { handle = folder, name = name } }
+            , InteropPorts.fromElm (Interop.ListFolder { folder = folder, name = name })
             )
 
         GotInterop (Ok (Interop.RecallFolderErr _)) ->
@@ -2131,147 +2318,256 @@ react msg model =
                         ( model, Cmd.none )
 
                     else
-                        case List.filter (\file -> Just file == found.file) files of
-                            file :: _ ->
-                                ( { model | folder = Mounted { handle = found.handle, name = name, files = files, file = Loading file } }
-                                , InteropPorts.fromElm (Interop.ReadFile { folder = found.handle, name = file })
-                                )
+                        ( { model
+                            | folder = Mounted { handle = found.handle, name = name, files = files }
+                            , help =
+                                case model.folder of
+                                    Listing _ ->
+                                        Finding { query = "", place = 0 }
 
-                            [] ->
-                                ( { model
-                                    | folder = Mounted { handle = found.handle, name = name, files = files, file = Unpicked }
-                                    , help =
-                                        case model.folder of
-                                            Listing _ ->
-                                                Finding { query = "", place = 0 }
+                                    Shut ->
+                                        model.help
 
-                                            _ ->
-                                                model.help
-                                  }
-                                , Cmd.none
-                                )
+                                    Barred _ ->
+                                        model.help
+
+                                    Lapsed _ ->
+                                        model.help
+
+                                    Mounted _ ->
+                                        model.help
+                          }
+                        , Cmd.none
+                        )
 
                 Nothing ->
                     ( model, Cmd.none )
 
-        GotInterop (Ok (Interop.ListFolderErr { name, error })) ->
-            case ( model.folder, error ) of
-                ( Lapsed lapsed, Just message ) ->
-                    if lapsed.name == name then
-                        ( { model | folder = Barred message }, Cmd.none )
-
-                    else
-                        ( model, Cmd.none )
-
-                ( Listing listing, _ ) ->
-                    if listing.name == name then
-                        ( { model | folder = Maybe.withDefault Shut (Maybe.map Barred error) }, Cmd.none )
-
-                    else
-                        ( model, Cmd.none )
-
-                _ ->
-                    ( model, Cmd.none )
-
-        GotInterop (Ok (Interop.AcquireFolderErr { error })) ->
-            case ( error, model.folder ) of
-                ( Just message, Shut ) ->
-                    ( { model | folder = Barred message }, Cmd.none )
-
-                ( Just message, Barred _ ) ->
-                    ( { model | folder = Barred message }, Cmd.none )
-
-                _ ->
-                    ( model, Cmd.none )
-
-        GotInterop (Ok (Interop.ReadFileOk { name, text })) ->
+        GotInterop (Ok (Interop.ListFolderErr { name, cause })) ->
             case model.folder of
-                Mounted mounted ->
-                    if mounted.file == Loading name then
-                        let
-                            ( changed, cmd ) =
-                                react (CodeChanged text) { model | history = [] }
-                        in
-                        ( { changed
-                            | folder = Mounted { mounted | file = Synced name }
-                            , gpu =
-                                case ( changed.gpu, text == model.code ) of
-                                    ( Acquired acquired, False ) ->
-                                        Acquired { acquired | draft = Rendering }
+                Lapsed lapsed ->
+                    case cause of
+                        Interop.AccessFailed message ->
+                            if lapsed.name == name then
+                                ( { model | folder = Barred message }, Cmd.none )
 
-                                    _ ->
-                                        changed.gpu
+                            else
+                                ( model, Cmd.none )
+
+                        Interop.Denied ->
+                            ( model, Cmd.none )
+
+                Listing listing ->
+                    if listing.name == name then
+                        ( { model
+                            | folder =
+                                case cause of
+                                    Interop.Denied ->
+                                        Shut
+
+                                    Interop.AccessFailed message ->
+                                        Barred message
                           }
-                        , Cmd.batch
-                            [ cmd
-                            , InteropPorts.fromElm (Interop.WriteLocalStorage { key = keys.file, value = Just name })
-                            , Browser.Dom.focus "editor"
-                                |> Task.andThen (\_ -> Browser.Dom.setViewportOf "scroller" 0 0)
-                                |> Task.attempt (\_ -> FileShown)
-                            ]
+                        , Cmd.none
                         )
 
                     else
                         ( model, Cmd.none )
 
-                _ ->
+                Shut ->
+                    ( model, Cmd.none )
+
+                Barred _ ->
+                    ( model, Cmd.none )
+
+                Mounted _ ->
+                    ( model, Cmd.none )
+
+        GotInterop (Ok (Interop.AcquireFolderErr { cause })) ->
+            case cause of
+                Interop.Cancelled ->
+                    ( model, Cmd.none )
+
+                Interop.PickerFailed message ->
+                    case model.folder of
+                        Shut ->
+                            ( { model | folder = Barred message }, Cmd.none )
+
+                        Barred _ ->
+                            ( { model | folder = Barred message }, Cmd.none )
+
+                        Lapsed _ ->
+                            ( model, Cmd.none )
+
+                        Listing _ ->
+                            ( model, Cmd.none )
+
+                        Mounted _ ->
+                            ( model, Cmd.none )
+
+        GotInterop (Ok (Interop.ReadFileOk { file, name, text })) ->
+            case model.pick of
+                Loading wanted ->
+                    if wanted == name then
+                        adopt { handle = file, name = name } text model
+
+                    else
+                        ( model, Cmd.none )
+
+                Unasked ->
+                    ( model, Cmd.none )
+
+                Unread _ ->
                     ( model, Cmd.none )
 
         GotInterop (Ok (Interop.ReadFileErr { name, error })) ->
-            case model.folder of
-                Mounted mounted ->
-                    if mounted.file == Loading name then
-                        ( { model | folder = Mounted { mounted | file = Unread name error } }, Cmd.none )
+            case model.pick of
+                Loading wanted ->
+                    if wanted == name then
+                        ( { model | pick = Unread { name = name, error = error } }, Cmd.none )
 
                     else
                         ( model, Cmd.none )
 
-                _ ->
+                Unasked ->
+                    ( model, Cmd.none )
+
+                Unread _ ->
+                    ( model, Cmd.none )
+
+        GotInterop (Ok (Interop.RecallFileOk { file, name, text })) ->
+            let
+                reopened =
+                    case model.pick of
+                        Loading _ ->
+                            ( model, Cmd.none )
+
+                        Unasked ->
+                            adopt { handle = file, name = name } text model
+
+                        Unread _ ->
+                            adopt { handle = file, name = name } text model
+            in
+            case model.file of
+                Unpicked ->
+                    reopened
+
+                Dormant _ ->
+                    reopened
+
+                Synced _ ->
+                    ( model, Cmd.none )
+
+                Unsynced _ _ ->
+                    ( model, Cmd.none )
+
+        GotInterop (Ok (Interop.RecallFileErr { cause })) ->
+            case cause of
+                Interop.Ungranted name ->
+                    case model.file of
+                        Unpicked ->
+                            ( { model | file = Dormant name }, Cmd.none )
+
+                        Dormant _ ->
+                            ( model, Cmd.none )
+
+                        Synced _ ->
+                            ( model, Cmd.none )
+
+                        Unsynced _ _ ->
+                            ( model, Cmd.none )
+
+                Interop.Unreadable gone ->
+                    case model.file of
+                        Unpicked ->
+                            ( { model | pick = Unread gone }, Cmd.none )
+
+                        Dormant _ ->
+                            ( { model | file = Unpicked, pick = Unread gone }, Cmd.none )
+
+                        Synced _ ->
+                            ( model, Cmd.none )
+
+                        Unsynced _ _ ->
+                            ( model, Cmd.none )
+
+                Interop.Unremembered ->
+                    ( model, Cmd.none )
+
+                Interop.ReopenFailed _ ->
                     ( model, Cmd.none )
 
         GotInterop (Ok (Interop.WriteFileOk { name })) ->
-            case model.folder of
-                Mounted mounted ->
-                    if attached mounted.file == Just name then
-                        ( { model | folder = Mounted { mounted | file = Synced name } }, Cmd.none )
+            case attached model.file of
+                Just found ->
+                    if found.name == name then
+                        ( { model | file = Synced found }, Cmd.none )
 
                     else
                         ( model, Cmd.none )
 
-                _ ->
+                Nothing ->
                     ( model, Cmd.none )
 
-        GotInterop (Ok (Interop.SaveFileOk { name })) ->
-            case ( name, model.folder ) of
-                ( Just inside, Mounted mounted ) ->
-                    ( { model | folder = Mounted { mounted | files = List.sort (inside :: List.filter ((/=) inside) mounted.files), file = Synced inside } }
-                    , InteropPorts.fromElm (Interop.WriteLocalStorage { key = keys.file, value = Just inside })
-                    )
+        GotInterop (Ok (Interop.SaveFileOk { file, name, inside })) ->
+            ( { model
+                | file = Synced { handle = file, name = name }
+                , pick = Unasked
+                , folder =
+                    case ( inside, model.folder ) of
+                        ( True, Mounted mounted ) ->
+                            Mounted { mounted | files = List.sort (name :: List.filter ((/=) name) mounted.files) }
 
-                _ ->
+                        ( False, Mounted _ ) ->
+                            model.folder
+
+                        ( _, Shut ) ->
+                            model.folder
+
+                        ( _, Barred _ ) ->
+                            model.folder
+
+                        ( _, Lapsed _ ) ->
+                            model.folder
+
+                        ( _, Listing _ ) ->
+                            model.folder
+              }
+            , InteropPorts.fromElm (Interop.WriteLocalStorage { key = keys.draft, value = Nothing })
+            )
+
+        GotInterop (Ok (Interop.SaveFileErr { cause })) ->
+            case cause of
+                Interop.Cancelled ->
                     ( model, Cmd.none )
 
-        GotInterop (Ok (Interop.SaveFileErr { error })) ->
-            case ( error, model.folder ) of
-                ( Just message, Shut ) ->
-                    ( { model | folder = Barred message }, Cmd.none )
+                Interop.PickerFailed message ->
+                    case model.folder of
+                        Shut ->
+                            ( { model | folder = Barred message }, Cmd.none )
 
-                ( Just message, Barred _ ) ->
-                    ( { model | folder = Barred message }, Cmd.none )
+                        Barred _ ->
+                            ( { model | folder = Barred message }, Cmd.none )
 
-                _ ->
-                    ( model, Cmd.none )
+                        Lapsed _ ->
+                            ( model, Cmd.none )
+
+                        Listing _ ->
+                            ( model, Cmd.none )
+
+                        Mounted _ ->
+                            ( model, Cmd.none )
 
         GotInterop (Ok (Interop.WriteFileErr { name, error })) ->
-            case model.folder of
-                Mounted mounted ->
-                    if attached mounted.file == Just name then
-                        ( { model | folder = Mounted { mounted | file = Unsynced name error } }, Cmd.none )
+            case attached model.file of
+                Just found ->
+                    if found.name == name then
+                        ( { model | file = Unsynced found error }, Cmd.none )
 
                     else
                         ( model, Cmd.none )
 
-                _ ->
+                Nothing ->
                     ( model, Cmd.none )
 
         RemotePressed ->
@@ -2284,7 +2580,10 @@ react msg model =
                 Unlinked ->
                     ( model, Task.perform Dialed Time.now )
 
-                _ ->
+                Hosting _ ->
+                    ( { model | link = Unlinked }, visit model "/" )
+
+                Paused _ ->
                     ( { model | link = Unlinked }, visit model "/" )
 
         Dialed now ->
@@ -2309,7 +2608,16 @@ react msg model =
                 ( Browser.Events.Visible, Paused code ) ->
                     ( { model | link = Hosting code, visibility = visibility }, host code )
 
-                _ ->
+                ( Browser.Events.Hidden, Paused _ ) ->
+                    ( { model | visibility = visibility }, Cmd.none )
+
+                ( _, Unlinked ) ->
+                    ( { model | visibility = visibility }, Cmd.none )
+
+                ( _, Hosting _ ) ->
+                    ( { model | visibility = visibility }, Cmd.none )
+
+                ( _, Linked _ _ ) ->
                     ( { model | visibility = visibility }, Cmd.none )
 
         LinkClicked (Browser.Internal url) ->
@@ -2324,7 +2632,7 @@ react msg model =
         RemoteMsg _ ->
             ( model, Cmd.none )
 
-        GotInterop (Ok (Interop.AcquireRemoteOk { code, peer })) ->
+        GotInterop (Ok (Interop.Remote (Interop.AcquireRemoteOk { code, peer }))) ->
             case model.link of
                 Hosting hosted ->
                     if hosted == code then
@@ -2333,17 +2641,23 @@ react msg model =
                     else
                         ( model, InteropPorts.fromElm (Interop.ReleaseRemote { peer = peer }) )
 
-                _ ->
+                Unlinked ->
                     ( model, InteropPorts.fromElm (Interop.ReleaseRemote { peer = peer }) )
 
-        GotInterop (Ok (Interop.AcquireRemoteErr { code })) ->
+                Paused _ ->
+                    ( model, InteropPorts.fromElm (Interop.ReleaseRemote { peer = peer }) )
+
+                Linked _ _ ->
+                    ( model, InteropPorts.fromElm (Interop.ReleaseRemote { peer = peer }) )
+
+        GotInterop (Ok (Interop.Remote (Interop.AcquireRemoteErr { code }))) ->
             if model.link == Hosting code then
                 ( model, Task.perform (\_ -> Redialed code) (Process.sleep 1000) )
 
             else
                 ( model, Cmd.none )
 
-        GotInterop (Ok (Interop.RemoteReceived { text })) ->
+        GotInterop (Ok (Interop.Remote (Interop.RemoteReceived { text }))) ->
             case ( model.link, Remote.decode text ) of
                 ( Linked _ _, Just (Remote.Tap at) ) ->
                     react (Tapped at) model
@@ -2363,23 +2677,38 @@ react msg model =
                 ( Linked peer _, Just Remote.CameraOff ) ->
                     ( { model | link = Linked peer Blank }, Cmd.none )
 
-                _ ->
+                ( Linked _ _, Nothing ) ->
                     ( model, Cmd.none )
 
-        GotInterop (Ok Interop.AcquireRemoteCamOk) ->
+                ( Unlinked, _ ) ->
+                    ( model, Cmd.none )
+
+                ( Hosting _, _ ) ->
+                    ( model, Cmd.none )
+
+                ( Paused _, _ ) ->
+                    ( model, Cmd.none )
+
+        GotInterop (Ok (Interop.Remote Interop.AcquireRemoteCamOk)) ->
             ( model, Cmd.none )
 
-        GotInterop (Ok (Interop.AcquireRemoteCamErr _)) ->
+        GotInterop (Ok (Interop.Remote (Interop.AcquireRemoteCamErr _))) ->
             ( model, Cmd.none )
 
-        GotInterop (Ok (Interop.RemoteLost { code })) ->
+        GotInterop (Ok (Interop.Remote (Interop.RemoteLost { code }))) ->
             case model.link of
                 Linked peer _ ->
                     ( { model | link = Hosting code, pads = Dict.map (\_ touch -> { touch | held = False }) model.pads }
                     , Cmd.batch [ InteropPorts.fromElm (Interop.ReleaseRemote { peer = peer }), host code ]
                     )
 
-                _ ->
+                Unlinked ->
+                    ( model, Cmd.none )
+
+                Hosting _ ->
+                    ( model, Cmd.none )
+
+                Paused _ ->
                     ( model, Cmd.none )
 
         GotInterop (Err _) ->
@@ -2424,6 +2753,123 @@ select { start, end } =
     InteropPorts.fromElm (Interop.ReplaceText { id = "editor", from = start, to = start, text = "", start = start, end = end })
 
 
+recode : String -> Model -> ( Model, Cmd Msg )
+recode code model =
+    let
+        moved =
+            { model
+                | code = code
+                , trap = Trapped
+                , cursors =
+                    case marked code model.cursors of
+                        Just _ ->
+                            model.cursors
+
+                        Nothing ->
+                            Single
+            }
+
+        changed =
+            case assist model.openai of
+                Declined _ ->
+                    assisted Resting moved
+
+                Proposed proposal ->
+                    if patched proposal == code then
+                        assisted Resting moved
+
+                    else
+                        moved
+
+                Resting ->
+                    moved
+
+                Asking _ ->
+                    moved
+
+        landed =
+            case assist model.openai of
+                Proposed proposal ->
+                    if patched proposal == code then
+                        reveal ("line-" ++ String.fromInt (Cursor.position proposal.plan.from code).line)
+
+                    else
+                        Cmd.none
+
+                Resting ->
+                    Cmd.none
+
+                Asking _ ->
+                    Cmd.none
+
+                Declined _ ->
+                    Cmd.none
+    in
+    case model.gpu of
+        Acquired acquired ->
+            ( { changed
+                | gpu =
+                    case acquired.draft of
+                        Invalid _ ->
+                            model.gpu
+
+                        Checking ->
+                            Acquired { acquired | draft = Checking }
+
+                        Rendering ->
+                            Acquired { acquired | draft = Checking }
+
+                        Valid _ ->
+                            Acquired { acquired | draft = Checking }
+              }
+            , Cmd.batch [ compile acquired.handle code, landed ]
+            )
+
+        Acquiring ->
+            ( changed, landed )
+
+        Unavailable _ ->
+            ( changed, landed )
+
+
+adopt : Attached -> String -> Model -> ( Model, Cmd Msg )
+adopt found text model =
+    let
+        ( changed, cmd ) =
+            if text == model.code then
+                ( model, Cmd.none )
+
+            else
+                recode text model
+    in
+    ( { changed
+        | history = []
+        , file = Synced found
+        , pick = Unasked
+        , gpu =
+            case ( changed.gpu, text == model.code ) of
+                ( Acquired acquired, False ) ->
+                    Acquired { acquired | draft = Rendering }
+
+                ( Acquired _, True ) ->
+                    changed.gpu
+
+                ( Acquiring, _ ) ->
+                    changed.gpu
+
+                ( Unavailable _, _ ) ->
+                    changed.gpu
+      }
+    , Cmd.batch
+        [ cmd
+        , InteropPorts.fromElm (Interop.WriteLocalStorage { key = keys.draft, value = Nothing })
+        , Browser.Dom.focus "editor"
+            |> Task.andThen (\_ -> Browser.Dom.setViewportOf "scroller" 0 0)
+            |> Task.attempt (\_ -> FileShown)
+        ]
+    )
+
+
 replace : { code : String, caret : Int } -> Model -> ( Model, Cmd Msg )
 replace target model =
     if model.code == target.code then
@@ -2459,6 +2905,143 @@ within scroller key =
         |> Task.attempt (\_ -> Revealed)
 
 
+advance : Progress -> Step -> Model -> ( Model, Cmd Msg )
+advance progress step model =
+    case progress of
+        GotCode result ->
+            case ( step, result ) of
+                ( Requesting, Ok code ) ->
+                    ( { model | openai = SigningIn (Linking code) }, Cmd.none )
+
+                ( Requesting, Err error ) ->
+                    ( { model | openai = Refused error }, Cmd.none )
+
+                ( Linking _, _ ) ->
+                    ( model, Cmd.none )
+
+                ( Authenticating _, _ ) ->
+                    ( model, Cmd.none )
+
+                ( Exchanging, _ ) ->
+                    ( model, Cmd.none )
+
+                ( Fetching _, _ ) ->
+                    ( model, Cmd.none )
+
+        CodePressed ->
+            case step of
+                Linking code ->
+                    ( { model | openai = SigningIn (Authenticating { code = code, polls = ceiling (15 * 60 / code.interval), clipboard = Copying }) }
+                    , Cmd.batch [ InteropPorts.fromElm (Interop.Copy { text = code.user }), wait code ]
+                    )
+
+                Requesting ->
+                    ( model, Cmd.none )
+
+                Authenticating _ ->
+                    ( model, Cmd.none )
+
+                Exchanging ->
+                    ( model, Cmd.none )
+
+                Fetching _ ->
+                    ( model, Cmd.none )
+
+        PollDue ->
+            case step of
+                Authenticating { code } ->
+                    ( model, ask (Polled >> SignInMsg) (Codex.poll code) )
+
+                Requesting ->
+                    ( model, Cmd.none )
+
+                Linking _ ->
+                    ( model, Cmd.none )
+
+                Exchanging ->
+                    ( model, Cmd.none )
+
+                Fetching _ ->
+                    ( model, Cmd.none )
+
+        Polled result ->
+            case ( step, result ) of
+                ( Authenticating ({ code, polls } as authenticating), Ok Nothing ) ->
+                    if polls <= 1 then
+                        ( { model | openai = Refused "The code expired." }, Cmd.none )
+
+                    else
+                        ( { model | openai = SigningIn (Authenticating { authenticating | polls = polls - 1 }) }, wait code )
+
+                ( Authenticating _, Ok (Just grant) ) ->
+                    ( { model | openai = SigningIn Exchanging }, ask (GotSession >> SignInMsg) (Codex.exchange grant) )
+
+                ( Authenticating _, Err error ) ->
+                    ( { model | openai = Refused error }, Cmd.none )
+
+                ( Requesting, _ ) ->
+                    ( model, Cmd.none )
+
+                ( Linking _, _ ) ->
+                    ( model, Cmd.none )
+
+                ( Exchanging, _ ) ->
+                    ( model, Cmd.none )
+
+                ( Fetching _, _ ) ->
+                    ( model, Cmd.none )
+
+        GotSession result ->
+            case ( step, result ) of
+                ( Exchanging, Ok session ) ->
+                    ( { model | openai = SigningIn (Fetching session) }
+                    , Cmd.batch
+                        [ InteropPorts.fromElm (Interop.WriteLocalStorage { key = keys.session, value = Just (Codex.encode session) })
+                        , ask (GotModels >> SignInMsg) (Codex.models session)
+                        ]
+                    )
+
+                ( Exchanging, Err error ) ->
+                    ( { model | openai = Refused error }, Cmd.none )
+
+                ( Requesting, _ ) ->
+                    ( model, Cmd.none )
+
+                ( Linking _, _ ) ->
+                    ( model, Cmd.none )
+
+                ( Authenticating _, _ ) ->
+                    ( model, Cmd.none )
+
+                ( Fetching _, _ ) ->
+                    ( model, Cmd.none )
+
+        GotModels result ->
+            case ( step, result ) of
+                ( Fetching session, Ok models ) ->
+                    case List.filter (\{ slug } -> Just slug == model.preference.model) models ++ models of
+                        chosen :: _ ->
+                            ( { model | openai = SignedIn { session = session, models = models, model = chosen, effort = level model.preference.effort chosen, speed = model.preference.speed, assist = Resting } }, Cmd.none )
+
+                        [] ->
+                            ( { model | openai = Refused "No models to pick." }, Cmd.none )
+
+                ( Fetching _, Err error ) ->
+                    ( { model | openai = Refused error }, Cmd.none )
+
+                ( Requesting, _ ) ->
+                    ( model, Cmd.none )
+
+                ( Linking _, _ ) ->
+                    ( model, Cmd.none )
+
+                ( Authenticating _, _ ) ->
+                    ( model, Cmd.none )
+
+                ( Exchanging, _ ) ->
+                    ( model, Cmd.none )
+
+
 ask : (Result String a -> Msg) -> Codex.Request a -> Cmd Msg
 ask toMsg request =
     Http.request
@@ -2474,7 +3057,7 @@ ask toMsg request =
 
 wait : Codex.Code -> Cmd Msg
 wait code =
-    Task.perform (\_ -> PollDue) (Process.sleep (code.interval * 1000))
+    Task.perform (\_ -> SignInMsg PollDue) (Process.sleep (code.interval * 1000))
 
 
 assist : OpenAi -> Assist
@@ -2483,7 +3066,13 @@ assist openai =
         SignedIn chosen ->
             chosen.assist
 
-        _ ->
+        SignedOut ->
+            Resting
+
+        SigningIn _ ->
+            Resting
+
+        Refused _ ->
             Resting
 
 
@@ -2493,7 +3082,13 @@ assisted changed model =
         SignedIn chosen ->
             { model | openai = SignedIn { chosen | assist = changed } }
 
-        _ ->
+        SignedOut ->
+            model
+
+        SigningIn _ ->
+            model
+
+        Refused _ ->
             model
 
 
@@ -2505,15 +3100,38 @@ patched { base, plan } =
 copied : Clipboard -> Model -> Model
 copied outcome model =
     case model.openai of
-        Authenticating authenticating ->
-            case authenticating.clipboard of
-                Copying ->
-                    { model | openai = Authenticating { authenticating | clipboard = outcome } }
+        SigningIn step ->
+            case step of
+                Authenticating authenticating ->
+                    case authenticating.clipboard of
+                        Copying ->
+                            { model | openai = SigningIn (Authenticating { authenticating | clipboard = outcome }) }
 
-                _ ->
+                        Copied ->
+                            model
+
+                        Uncopied ->
+                            model
+
+                Requesting ->
                     model
 
-        _ ->
+                Linking _ ->
+                    model
+
+                Exchanging ->
+                    model
+
+                Fetching _ ->
+                    model
+
+        SignedOut ->
+            model
+
+        SignedIn _ ->
+            model
+
+        Refused _ ->
             model
 
 
@@ -2543,7 +3161,13 @@ choose change model =
                 )
             )
 
-        _ ->
+        SignedOut ->
+            ( model, Cmd.none )
+
+        SigningIn _ ->
+            ( model, Cmd.none )
+
+        Refused _ ->
             ( model, Cmd.none )
 
 
@@ -2588,7 +3212,10 @@ applicable model =
                 Invalid _ ->
                     False
 
-        _ ->
+        Acquiring ->
+            False
+
+        Unavailable _ ->
             False
 
 
@@ -2598,17 +3225,23 @@ open flow =
         Open handle ->
             Just handle
 
-        _ ->
+        Closed ->
+            Nothing
+
+        Opening ->
+            Nothing
+
+        Failed _ ->
             Nothing
 
 
-audio : Uniform.Source -> Maybe Interop.Mic -> List Uniform.Uniform -> List { offset : Int, audio : Interop.Mic }
+audio : Uniform.Feed -> Maybe Interop.Mic -> List Uniform.Uniform -> List { offset : Int, audio : Interop.Mic }
 audio wanted heard uniforms =
     case heard of
         Just handle ->
             List.filterMap
                 (\{ offset, source } ->
-                    if source == wanted then
+                    if source == Uniform.Feed wanted then
                         Just { offset = offset, audio = handle }
 
                     else
@@ -2644,7 +3277,10 @@ subscriptions model =
                     Acquired _ ->
                         Browser.Events.onAnimationFrameDelta Ticked
 
-                    _ ->
+                    Acquiring ->
+                        Sub.none
+
+                    Unavailable _ ->
                         Sub.none
                 ]
 
@@ -2696,7 +3332,10 @@ studio model =
                             Single ->
                                 "selection:bg-[#515c7e]/50"
 
-                            _ ->
+                            Multiple _ ->
+                                "selection:bg-transparent"
+
+                            Seeking _ ->
                                 "selection:bg-transparent"
                         )
                      , id "editor"
@@ -2725,7 +3364,10 @@ studio model =
             Broken message ->
                 div [ class "pointer-events-none absolute top-4 right-4 max-w-md text-sm whitespace-pre-wrap text-red-400 [paint-order:stroke_fill] [-webkit-text-stroke:3px_black]" ] [ text message ]
 
-            _ ->
+            Ready ->
+                text ""
+
+            Busy _ ->
                 text ""
         , footer [ class "relative flex h-7 shrink-0 items-center justify-between gap-2 border-t bg-black px-1 font-sans text-sm text-foreground/80" ]
             [ div [ class "flex shrink-0 items-center gap-0.5" ]
@@ -2739,7 +3381,7 @@ studio model =
                     Broken message ->
                         tip message Nothing (span [ class "mx-1.5 size-2 rounded-full bg-red-400", attribute "role" "img", attribute "aria-label" message ] [])
                 , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
-                , library glyph.mod model.folder
+                , library glyph.mod model.folder model.file
                 , Separator.new |> Separator.vertical |> Separator.toHtml [ class "my-2" ]
                 , tip "Line and column" Nothing (Html.Lazy.lazy2 position model.caret model.code)
                 , Html.Lazy.lazy2 tally model.code model.cursors
@@ -2823,7 +3465,10 @@ tally code cursors =
             span [ class "px-1.5 text-[#ff9e64] tabular-nums" ]
                 [ text (String.fromInt (List.length (List.filter (\{ start } -> start <= current.start) matches)) ++ "/" ++ String.fromInt (List.length matches)) ]
 
-        _ ->
+        Single ->
+            text ""
+
+        Multiple _ ->
             text ""
 
 
@@ -2924,7 +3569,7 @@ shortcuts { mod, alt, shift } help =
                     , ( ( mod, [ "F" ] ), "Search the word at the caret: J previous, K next" )
                     , ( ( mod, [ "E" ] ), "Hide or show the editor" )
                     , ( ( mod, [ "P" ] ), "Open a folder, then a shader in it" )
-                    , ( ( mod, [ "S" ] ), "Save the shader to its file, or as a new one" )
+                    , ( ( mod, [ "S" ] ), "Save the shader to a file that follows every edit" )
                     , ( ( mod, [ shift, "S" ] ), "Save the shader as a new file" )
                     , ( ( mod, [ "K" ] ), "Show or hide these shortcuts" )
                     , ( ( "Esc", [] ), "Leave search or cursors, cancel Open AI, free ⇥" )
@@ -2953,10 +3598,19 @@ faulty gpu =
                 Invalid { faults } ->
                     faults
 
-                _ ->
+                Checking ->
                     []
 
-        _ ->
+                Rendering ->
+                    []
+
+                Valid _ ->
+                    []
+
+        Acquiring ->
+            []
+
+        Unavailable _ ->
             []
 
 
@@ -3097,7 +3751,10 @@ finds code cursors =
             pre [ class "pointer-events-none col-start-1 row-start-1 py-4 pr-4 pl-16 whitespace-pre-wrap text-transparent", attribute "aria-hidden" "true" ]
                 (List.reverse (text (String.dropLeft last code) :: drawn))
 
-        _ ->
+        Single ->
+            text ""
+
+        Multiple _ ->
             text ""
 
 
@@ -3141,31 +3798,24 @@ provider openai =
 
         busy words =
             plain words |> Button.startIcon (Spinner.view [ class "size-3.5!" ]) |> Button.toHtml [ class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!", disabled True ]
+
+        logo =
+            Phosphor.openAiLogo Phosphor.Regular |> Phosphor.withClass "size-4" |> Phosphor.toHtml []
     in
-    case ( assist openai, openai ) of
-        ( Asking _, SignedIn _ ) ->
-            plain "Generating"
-                |> Button.startIcon (Spinner.view [ class "size-3.5!" ])
-                |> Button.toHtml [ class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!", onClick CancelPressed ]
-                |> tip "Cancel" (Just ( "⌥", [ "↵" ] ))
+    case openai of
+        SignedOut ->
+            plain "Open AI" |> Button.startIcon logo |> Button.toHtml [ class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!", onClick OpenAiPressed ] |> tip "Sign in to Open AI" Nothing
 
-        _ ->
-            let
-                logo =
-                    Phosphor.openAiLogo Phosphor.Regular |> Phosphor.withClass "size-4" |> Phosphor.toHtml []
-            in
-            case openai of
-                SignedOut ->
-                    plain "Open AI" |> Button.startIcon logo |> Button.toHtml [ class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!", onClick OpenAiPressed ] |> tip "Sign in to Open AI" Nothing
+        Refused error ->
+            plain "Open AI" |> Button.startIcon logo |> Button.destructive |> Button.toHtml [ class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!", onClick OpenAiPressed, attribute "aria-description" error ] |> tip error Nothing
 
-                Refused error ->
-                    plain "Open AI" |> Button.startIcon logo |> Button.destructive |> Button.toHtml [ class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!", onClick OpenAiPressed, attribute "aria-description" error ] |> tip error Nothing
-
+        SigningIn step ->
+            case step of
                 Requesting ->
                     busy "Open AI"
 
                 Linking code ->
-                    plain code.user |> Button.startIcon logo |> Button.toAnchor [ class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!", href Codex.verification, target "_blank", rel "noreferrer", onClick CodePressed ] |> tip "Copy the code and sign in" Nothing
+                    plain code.user |> Button.startIcon logo |> Button.toAnchor [ class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!", href Codex.verification, target "_blank", rel "noreferrer", onClick (SignInMsg CodePressed) ] |> tip "Copy the code and sign in" Nothing
 
                 Authenticating { code, clipboard } ->
                     case clipboard of
@@ -3184,7 +3834,9 @@ provider openai =
                 Fetching _ ->
                     busy "Fetching models"
 
-                SignedIn { models, model, effort, speed } ->
+        SignedIn ({ models, model, effort, speed } as chosen) ->
+            let
+                menu =
                     DropdownMenu.new
                         |> DropdownMenu.id "openai"
                         |> DropdownMenu.trigger (class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!" :: (Button.new |> Button.ghost |> Button.extraSmall |> Button.toAttributes))
@@ -3225,6 +3877,22 @@ provider openai =
                         |> tip "Ask Open AI" (Just ( "⌥", [ "↵" ] ))
                         |> List.singleton
                         |> span [ class "contents has-[:popover-open]:[&_[data-slot^=tooltip-]]:hidden!" ]
+            in
+            case chosen.assist of
+                Asking _ ->
+                    plain "Generating"
+                        |> Button.startIcon (Spinner.view [ class "size-3.5!" ])
+                        |> Button.toHtml [ class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!", onClick CancelPressed ]
+                        |> tip "Cancel" (Just ( "⌥", [ "↵" ] ))
+
+                Resting ->
+                    menu
+
+                Proposed _ ->
+                    menu
+
+                Declined _ ->
+                    menu
 
 
 toggle : Phosphor.Icon -> Phosphor.Icon -> String -> ( String, List String ) -> Msg -> Bool -> Input handle -> Html Msg
@@ -3235,7 +3903,10 @@ toggle on off name keys_ pressed used input =
                 Picked { place, device } ->
                     Just ( place, device.label )
 
-                _ ->
+                Off ->
+                    Nothing
+
+                Unlisted _ ->
                     Nothing
 
         label =
@@ -3317,7 +3988,13 @@ share alt used flow =
                 Open _ ->
                     "Stop sharing the tab"
 
-                _ ->
+                Closed ->
+                    "Share a tab"
+
+                Opening ->
+                    "Share a tab"
+
+                Failed _ ->
                     "Share a tab"
     in
     tip label (Just ( alt, [ "S" ] )) <|
@@ -3362,10 +4039,23 @@ pairing link =
             ]
 
 
-library : String -> Folder -> Html Msg
-library mod folder =
-    case folder of
-        Mounted mounted ->
+library : String -> Folder -> File -> Html Msg
+library mod folder file =
+    let
+        again name key msg =
+            tip ("Reopen " ++ name) (Just ( mod, [ key ] )) <|
+                button
+                    [ type_ "button"
+                    , class "flex h-6 items-center gap-1.5 rounded-sm px-1.5 outline-none hover:bg-muted"
+                    , class (tint Missing)
+                    , attribute "aria-label" ("Reopen " ++ name)
+                    , onClick msg
+                    ]
+                    [ Phosphor.folder Phosphor.Regular |> Phosphor.withClass "size-4" |> Phosphor.toHtml []
+                    , text name
+                    ]
+
+        inside label =
             tip "Open a file" (Just ( mod, [ "P" ] )) <|
                 button
                     [ type_ "button"
@@ -3375,41 +4065,73 @@ library mod folder =
                     , onClick FilesPressed
                     ]
                     [ Phosphor.folderOpen Phosphor.Regular |> Phosphor.withClass "size-4" |> Phosphor.toHtml []
-                    , text (Maybe.withDefault mounted.name (named mounted.file))
+                    , text label
                     ]
 
-        Lapsed { name } ->
-            tip ("Reopen " ++ name) (Just ( mod, [ "P" ] )) <|
-                button
-                    [ type_ "button"
-                    , class "flex h-6 items-center gap-1.5 rounded-sm px-1.5 outline-none hover:bg-muted"
-                    , class (tint Missing)
-                    , attribute "aria-label" ("Reopen " ++ name)
-                    , onClick FilesPressed
-                    ]
-                    [ Phosphor.folder Phosphor.Regular |> Phosphor.withClass "size-4" |> Phosphor.toHtml []
-                    , text name
-                    ]
-
-        _ ->
+        outside wanted label =
             tip "Open a folder" (Just ( mod, [ "P" ] )) <|
                 button
                     [ type_ "button"
-                    , class "flex h-6 items-center rounded-sm px-1 outline-none hover:bg-muted"
-                    , class
-                        (tint
-                            (case folder of
-                                Barred _ ->
-                                    Dead
-
-                                _ ->
-                                    Idle
-                            )
-                        )
+                    , class "flex h-6 items-center gap-1.5 rounded-sm px-1 outline-none hover:bg-muted"
+                    , class (tint wanted)
                     , attribute "aria-label" "Open a folder"
                     , onClick FilesPressed
                     ]
-                    [ Phosphor.folder Phosphor.Regular |> Phosphor.withClass "size-4" |> Phosphor.toHtml [] ]
+                    [ Phosphor.folder Phosphor.Regular |> Phosphor.withClass "size-4" |> Phosphor.toHtml []
+                    , text label
+                    ]
+
+        apart wanted =
+            case file of
+                Dormant name ->
+                    again name "S" ReopenPressed
+
+                Unpicked ->
+                    outside wanted ""
+
+                Synced { name } ->
+                    outside wanted name
+
+                Unsynced { name } _ ->
+                    outside wanted name
+    in
+    case folder of
+        Mounted mounted ->
+            case file of
+                Dormant name ->
+                    again name "S" ReopenPressed
+
+                Unpicked ->
+                    inside mounted.name
+
+                Synced { name } ->
+                    inside name
+
+                Unsynced { name } _ ->
+                    inside name
+
+        Lapsed lapsed ->
+            case file of
+                Dormant name ->
+                    again name "S" ReopenPressed
+
+                Unpicked ->
+                    again lapsed.name "P" FilesPressed
+
+                Synced { name } ->
+                    outside Idle name
+
+                Unsynced { name } _ ->
+                    outside Idle name
+
+        Barred _ ->
+            apart Dead
+
+        Shut ->
+            apart Idle
+
+        Listing _ ->
+            apart Idle
 
 
 finder : Folder -> Help -> Html Msg
@@ -3420,7 +4142,10 @@ finder folder help =
                 Finding found ->
                     Just found
 
-                _ ->
+                Summoned ->
+                    Nothing
+
+                Dismissed ->
                     Nothing
 
         { query, place } =
@@ -3431,7 +4156,16 @@ finder folder help =
                 Mounted mounted ->
                     sifted query mounted.files
 
-                _ ->
+                Shut ->
+                    []
+
+                Barred _ ->
+                    []
+
+                Lapsed _ ->
+                    []
+
+                Listing _ ->
                     []
     in
     Dialog.new
@@ -3528,7 +4262,19 @@ stroke model =
                     ( False, False, True ) ->
                         Option
 
-                    _ ->
+                    ( True, False, True ) ->
+                        Mixed
+
+                    ( False, True, False ) ->
+                        Mixed
+
+                    ( True, True, False ) ->
+                        Mixed
+
+                    ( False, True, True ) ->
+                        Mixed
+
+                    ( True, True, True ) ->
                         Mixed
             , shift = shift
             , repeat = repeat
@@ -3674,15 +4420,18 @@ stroke model =
                             ( Single, Asking _ ) ->
                                 watch CancelPressed
 
-                            _ ->
+                            ( Single, Resting ) ->
+                                editing |> Decode.andThen (\_ -> watch TrapReleased)
+
+                            ( Single, Proposed _ ) ->
+                                editing |> Decode.andThen (\_ -> watch TrapReleased)
+
+                            ( Single, Declined _ ) ->
                                 editing |> Decode.andThen (\_ -> watch TrapReleased)
 
                     _ ->
-                        case ( layer, shift, List.filter (\number -> code == "Digit" ++ String.fromInt number) (List.range 0 4) ) of
-                            ( Option, False, [ number ] ) ->
-                                once (Switched number)
-
-                            _ ->
+                        let
+                            unbound =
                                 if List.member key [ "arrowleft", "arrowright", "arrowup", "arrowdown", "home", "end", "pageup", "pagedown" ] then
                                     watch CaretMoved
 
@@ -3703,6 +4452,27 @@ stroke model =
 
                                         _ ->
                                             Decode.fail "not a shortcut"
+                        in
+                        case layer of
+                            Option ->
+                                case ( shift, List.filter (\number -> code == "Digit" ++ String.fromInt number) (List.range 0 4) ) of
+                                    ( False, number :: _ ) ->
+                                        once (Switched number)
+
+                                    ( False, [] ) ->
+                                        unbound
+
+                                    ( True, _ ) ->
+                                        unbound
+
+                            Plain ->
+                                unbound
+
+                            Command ->
+                                unbound
+
+                            Mixed ->
+                                unbound
             )
 
 
@@ -3786,21 +4556,31 @@ type Status
 
 status : Model -> Status
 status model =
-    case ( unsaved model.folder, assist model.openai, health model ) of
-        ( Just message, _, _ ) ->
+    case unsaved model.folder model.file model.pick of
+        Just message ->
             Broken message
 
-        ( Nothing, Declined message, _ ) ->
-            Broken ("Open AI: " ++ message)
+        Nothing ->
+            case assist model.openai of
+                Declined message ->
+                    Broken ("Open AI: " ++ message)
 
-        ( Nothing, Asking _, Ready ) ->
-            Busy "Asking Open AI…"
+                Asking _ ->
+                    case health model of
+                        Ready ->
+                            Busy "Asking Open AI…"
 
-        ( Nothing, Asking _, Busy other ) ->
-            Busy ("Asking Open AI… · " ++ other)
+                        Busy other ->
+                            Busy ("Asking Open AI… · " ++ other)
 
-        ( Nothing, _, other ) ->
-            other
+                        Broken message ->
+                            Broken message
+
+                Resting ->
+                    health model
+
+                Proposed _ ->
+                    health model
 
 
 health : Model -> Status
@@ -3821,20 +4601,31 @@ health model =
                     Busy "Compiling the shader…"
 
                 ( _, Just _ ) ->
-                    case ( ( stream model.cam, stream model.mic ), model.tab, model.openai ) of
-                        ( ( Failed message, _ ), _, _ ) ->
-                            Broken ("Camera: " ++ message)
+                    case
+                        List.head
+                            (List.filterMap identity
+                                [ failed "Camera" (stream model.cam)
+                                , failed "Microphone" (stream model.mic)
+                                , failed "Shared tab" model.tab
+                                , case model.openai of
+                                    Refused message ->
+                                        Just ("Open AI: " ++ message)
 
-                        ( ( _, Failed message ), _, _ ) ->
-                            Broken ("Microphone: " ++ message)
+                                    SignedOut ->
+                                        Nothing
 
-                        ( _, Failed message, _ ) ->
-                            Broken ("Shared tab: " ++ message)
+                                    SigningIn _ ->
+                                        Nothing
 
-                        ( _, _, Refused message ) ->
-                            Broken ("Open AI: " ++ message)
+                                    SignedIn _ ->
+                                        Nothing
+                                ]
+                            )
+                    of
+                        Just message ->
+                            Broken message
 
-                        _ ->
+                        Nothing ->
                             let
                                 used =
                                     usage model.gpu
@@ -3845,6 +4636,22 @@ health model =
 
                                 hints ->
                                     Busy (String.join " · " hints)
+
+
+failed : String -> Stream handle -> Maybe String
+failed name flow =
+    case flow of
+        Failed message ->
+            Just (name ++ ": " ++ message)
+
+        Closed ->
+            Nothing
+
+        Opening ->
+            Nothing
+
+        Open _ ->
+            Nothing
 
 
 unfilmed : Bool -> Link -> Maybe String
@@ -3859,7 +4666,13 @@ unfilmed used link =
         ( True, Linked _ Blank ) ->
             Just "Start the camera on the phone remote"
 
-        ( True, _ ) ->
+        ( True, Unlinked ) ->
+            Just "Pair a phone remote"
+
+        ( True, Hosting _ ) ->
+            Just "Pair a phone remote"
+
+        ( True, Paused _ ) ->
             Just "Pair a phone remote"
 
 
@@ -3874,7 +4687,16 @@ silent used flow =
                 Interop.Silent ->
                     Just "The shared tab has no audio"
 
-        _ ->
+        ( True, Closed ) ->
+            Nothing
+
+        ( True, Opening ) ->
+            Nothing
+
+        ( True, Failed _ ) ->
+            Nothing
+
+        ( False, _ ) ->
             Nothing
 
 

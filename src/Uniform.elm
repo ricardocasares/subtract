@@ -1,4 +1,4 @@
-module Uniform exposing (Binding, Resource(..), Scalar(..), Source(..), Uniform, bindings, parse)
+module Uniform exposing (Binding, Control(..), Feed(..), Resource(..), Scalar(..), Source(..), Uniform, bindings, parse)
 
 
 type alias Uniform =
@@ -16,6 +16,11 @@ type Scalar
 
 
 type Source
+    = Feed Feed
+    | Control Control
+
+
+type Feed
     = Mouse
     | Resolution
     | Time
@@ -25,7 +30,10 @@ type Source
     | TabBands
     | Bpm
     | Beat
-    | Switch Int
+
+
+type Control
+    = Switch Int
     | Pad Int
     | Slider Int
 
@@ -140,7 +148,13 @@ line text state =
                     ( Just _, _ :: _ :: _ ) ->
                         { state | offset = Nothing }
 
-                    _ ->
+                    ( Just _, [] ) ->
+                        state
+
+                    ( Just _, [ _ ] ) ->
+                        state
+
+                    ( Nothing, _ ) ->
                         state
 
 
@@ -188,40 +202,40 @@ shape kind =
 size : Source -> Int
 size found =
     case found of
-        Mouse ->
+        Feed Mouse ->
             1
 
-        Resolution ->
+        Feed Resolution ->
             1
 
-        Time ->
+        Feed Time ->
             1
 
-        MicVolume ->
+        Feed MicVolume ->
             1
 
-        MicBands ->
+        Feed MicBands ->
             3
 
-        TabVolume ->
+        Feed TabVolume ->
             1
 
-        TabBands ->
+        Feed TabBands ->
             3
 
-        Bpm ->
+        Feed Bpm ->
             1
 
-        Beat ->
+        Feed Beat ->
             1
 
-        Switch _ ->
+        Control (Switch _) ->
             1
 
-        Pad _ ->
+        Control (Pad _) ->
             2
 
-        Slider _ ->
+        Control (Slider _) ->
             1
 
 
@@ -229,41 +243,41 @@ source : String -> Maybe Source
 source word =
     case word of
         "@mouse" ->
-            Just Mouse
+            Just (Feed Mouse)
 
         "@resolution" ->
-            Just Resolution
+            Just (Feed Resolution)
 
         "@time" ->
-            Just Time
+            Just (Feed Time)
 
         "@mic.volume" ->
-            Just MicVolume
+            Just (Feed MicVolume)
 
         "@mic.bands" ->
-            Just MicBands
+            Just (Feed MicBands)
 
         "@tab.volume" ->
-            Just TabVolume
+            Just (Feed TabVolume)
 
         "@tab.bands" ->
-            Just TabBands
+            Just (Feed TabBands)
 
         "@bpm" ->
-            Just Bpm
+            Just (Feed Bpm)
 
         "@beat" ->
-            Just Beat
+            Just (Feed Beat)
 
         _ ->
             if String.startsWith "@pad." word then
-                Maybe.map Pad (slot 2 (String.dropLeft 5 word))
+                Maybe.map (Pad >> Control) (slot 2 (String.dropLeft 5 word))
 
             else if String.startsWith "@slider." word then
-                Maybe.map Slider (slot 5 (String.dropLeft 8 word))
+                Maybe.map (Slider >> Control) (slot 5 (String.dropLeft 8 word))
 
             else if String.startsWith "@toggle." word then
-                Maybe.map Switch (slot 5 (String.dropLeft 8 word))
+                Maybe.map (Switch >> Control) (slot 5 (String.dropLeft 8 word))
 
             else
                 Nothing

@@ -135,7 +135,16 @@ poll code =
                     else
                         expectJson grant response |> Result.map Just
 
-                _ ->
+                Http.BadUrl_ _ ->
+                    expectJson grant response |> Result.map Just
+
+                Http.Timeout_ ->
+                    expectJson grant response |> Result.map Just
+
+                Http.NetworkError_ ->
+                    expectJson grant response |> Result.map Just
+
+                Http.GoodStatus_ _ _ ->
                     expectJson grant response |> Result.map Just
     }
 

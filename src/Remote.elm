@@ -1,4 +1,4 @@
-module Remote exposing (Camera, Echo, Link, Model, Msg(..), Signal(..), Touch, Used, decode, echo, encode, init, update, view)
+module Remote exposing (Echo, Link, Model, Msg(..), Signal(..), Touch, Used, decode, echo, encode, init, update, view)
 
 import Browser.Events
 import Browser.Navigation as Navigation
@@ -146,7 +146,6 @@ heard =
 
 type alias Model =
     { link : Link
-    , camera : Camera
     , echo : Echo
     , taps : Int
     , fingers : Dict Int Int
@@ -157,9 +156,14 @@ type alias Model =
 
 type Link
     = Dialing String
-    | Joining { code : String, retries : Int }
+    | Joining { code : String, retries : Int, resume : Resume }
     | Parked { code : String, error : String }
-    | Linked Interop.Peer
+    | Linked Interop.Peer Camera
+
+
+type Resume
+    = Rest
+    | Film
 
 
 type Camera
@@ -175,13 +179,12 @@ init opened =
         ( link, cmd ) =
             case opened of
                 Just code ->
-                    join code
+                    join Rest code
 
                 Nothing ->
                     ( Dialing "", Cmd.none )
     in
     ( { link = link
-      , camera = Resting
       , echo = { bpm = 128, switches = Set.empty, used = { switches = Set.empty, sliders = Set.empty, pads = Set.empty } }
       , taps = 0
       , fingers = Dict.empty
@@ -192,9 +195,9 @@ init opened =
     )
 
 
-join : String -> ( Link, Cmd Msg )
-join code =
-    ( Joining { code = code, retries = 120 }, InteropPorts.fromElm (Interop.AcquireRemote { code = code, role = Interop.Guest }) )
+join : Resume -> String -> ( Link, Cmd Msg )
+join resume code =
+    ( Joining { code = code, retries = 120, resume = resume }, InteropPorts.fromElm (Interop.AcquireRemote { code = code, role = Interop.Guest }) )
 
 
 
@@ -202,8 +205,10 @@ join code =
 
 
 type Msg
-    = KeyPressed Int
+    = DigitPressed Int
+    | SwitchPressed Int
     | TapPressed Float
+    | ClearPressed
     | PadTouched Int { x : Float, y : Float }
     | PadReleased Int
     | SliderMoved Int Float
@@ -211,13 +216,13 @@ type Msg
     | RetryPressed
     | VisibilityChanged Browser.Events.Visibility
     | Redialed String
-    | GotInterop Interop.ToElm
+    | GotInterop Interop.RemoteEvent
 
 
 update : Maybe Navigation.Key -> Msg -> Model -> ( Model, Cmd Msg )
 update navigation msg model =
     case msg of
-        KeyPressed number ->
+        DigitPressed number ->
             case model.link of
                 Dialing digits ->
                     let
@@ -230,7 +235,7 @@ update navigation msg model =
                     else
                         Tuple.mapBoth (\link -> { model | link = link })
                             (\cmd -> Cmd.batch [ cmd, visit navigation ("/r/" ++ code) ])
-                            (join code)
+                            (join Rest code)
 
                 Joining _ ->
                     ( model, Cmd.none )
@@ -238,23 +243,43 @@ update navigation msg model =
                 Parked _ ->
                     ( model, Cmd.none )
 
-                Linked _ ->
-                    if Set.member number model.echo.used.switches then
-                        ( model, send model.link (Flip number) )
+                Linked _ _ ->
+                    ( model, Cmd.none )
 
-                    else
-                        ( model, Cmd.none )
+        SwitchPressed number ->
+            if Set.member number model.echo.used.switches then
+                ( model, send model.link (Flip number) )
+
+            else
+                ( model, Cmd.none )
 
         TapPressed at ->
+            case model.link of
+                Linked _ _ ->
+                    ( { model | taps = model.taps + 1 }, send model.link (Tap at) )
+
+                Dialing _ ->
+                    ( model, Cmd.none )
+
+                Joining _ ->
+                    ( model, Cmd.none )
+
+                Parked _ ->
+                    ( model, Cmd.none )
+
+        ClearPressed ->
             case model.link of
                 Dialing _ ->
                     ( { model | link = Dialing "" }, Cmd.none )
 
-                Linked _ ->
-                    ( { model | taps = model.taps + 1 }, send model.link (Tap at) )
+                Joining _ ->
+                    ( { model | link = Dialing "" }, visit navigation "/r" )
 
-                _ ->
-                    ( { model | link = Dialing "", camera = Resting }, visit navigation "/r" )
+                Parked _ ->
+                    ( { model | link = Dialing "" }, visit navigation "/r" )
+
+                Linked _ _ ->
+                    ( model, Cmd.none )
 
         PadTouched pointer { x, y } ->
             let
@@ -300,54 +325,108 @@ update navigation msg model =
                 ( model, Cmd.none )
 
         CameraPressed ->
-            case ( model.link, model.camera ) of
-                ( Linked _, Starting ) ->
+            case model.link of
+                Linked peer camera ->
+                    case camera of
+                        Starting ->
+                            ( model, Cmd.none )
+
+                        Rolling ->
+                            ( { model | link = Linked peer Resting }
+                            , Cmd.batch [ InteropPorts.fromElm (Interop.ReleaseRemoteCam { peer = peer }), send model.link CameraOff ]
+                            )
+
+                        Resting ->
+                            ( { model | link = Linked peer Starting }, InteropPorts.fromElm (Interop.AcquireRemoteCam { peer = peer }) )
+
+                        Jammed _ ->
+                            ( { model | link = Linked peer Starting }, InteropPorts.fromElm (Interop.AcquireRemoteCam { peer = peer }) )
+
+                Dialing _ ->
                     ( model, Cmd.none )
 
-                ( Linked peer, Rolling ) ->
-                    ( { model | camera = Resting }
-                    , Cmd.batch [ InteropPorts.fromElm (Interop.ReleaseRemoteCam { peer = peer }), send model.link CameraOff ]
-                    )
+                Joining _ ->
+                    ( model, Cmd.none )
 
-                ( Linked peer, _ ) ->
-                    ( { model | camera = Starting }, InteropPorts.fromElm (Interop.AcquireRemoteCam { peer = peer }) )
-
-                _ ->
+                Parked _ ->
                     ( model, Cmd.none )
 
         GotInterop Interop.AcquireRemoteCamOk ->
-            case model.camera of
-                Starting ->
-                    ( { model | camera = Rolling }, send model.link CameraOn )
+            case model.link of
+                Linked peer camera ->
+                    case camera of
+                        Starting ->
+                            ( { model | link = Linked peer Rolling }, send model.link CameraOn )
 
-                _ ->
+                        Resting ->
+                            ( model, Cmd.none )
+
+                        Rolling ->
+                            ( model, Cmd.none )
+
+                        Jammed _ ->
+                            ( model, Cmd.none )
+
+                Dialing _ ->
+                    ( model, Cmd.none )
+
+                Joining _ ->
+                    ( model, Cmd.none )
+
+                Parked _ ->
                     ( model, Cmd.none )
 
         GotInterop (Interop.AcquireRemoteCamErr { error }) ->
-            case model.camera of
-                Starting ->
-                    ( { model | camera = Jammed error }, Cmd.none )
+            case model.link of
+                Linked peer camera ->
+                    case camera of
+                        Starting ->
+                            ( { model | link = Linked peer (Jammed error) }, Cmd.none )
 
-                _ ->
+                        Resting ->
+                            ( model, Cmd.none )
+
+                        Rolling ->
+                            ( model, Cmd.none )
+
+                        Jammed _ ->
+                            ( model, Cmd.none )
+
+                Dialing _ ->
+                    ( model, Cmd.none )
+
+                Joining _ ->
+                    ( model, Cmd.none )
+
+                Parked _ ->
                     ( model, Cmd.none )
 
         RetryPressed ->
             case model.link of
                 Parked { code } ->
-                    Tuple.mapFirst (\link -> { model | link = link }) (join code)
+                    Tuple.mapFirst (\link -> { model | link = link }) (join Rest code)
 
-                _ ->
+                Dialing _ ->
+                    ( model, Cmd.none )
+
+                Joining _ ->
+                    ( model, Cmd.none )
+
+                Linked _ _ ->
                     ( model, Cmd.none )
 
         VisibilityChanged Browser.Events.Visible ->
             case model.link of
                 Parked { code } ->
-                    Tuple.mapFirst (\link -> { model | link = link }) (join code)
+                    Tuple.mapFirst (\link -> { model | link = link }) (join Rest code)
 
                 Joining joining ->
                     ( { model | link = Joining { joining | retries = 120 } }, Cmd.none )
 
-                _ ->
+                Dialing _ ->
+                    ( model, Cmd.none )
+
+                Linked _ _ ->
                     ( model, Cmd.none )
 
         VisibilityChanged Browser.Events.Hidden ->
@@ -362,30 +441,50 @@ update navigation msg model =
                     else
                         ( model, Cmd.none )
 
-                _ ->
+                Dialing _ ->
+                    ( model, Cmd.none )
+
+                Parked _ ->
+                    ( model, Cmd.none )
+
+                Linked _ _ ->
                     ( model, Cmd.none )
 
         GotInterop (Interop.AcquireRemoteOk { code, peer }) ->
+            let
+                spare =
+                    ( model, InteropPorts.fromElm (Interop.ReleaseRemote { peer = peer }) )
+            in
             case model.link of
                 Joining joining ->
                     if joining.code /= code then
-                        ( model, InteropPorts.fromElm (Interop.ReleaseRemote { peer = peer }) )
+                        spare
 
                     else
                         let
-                            slides =
-                                List.map (\( number, value ) -> send (Linked peer) (Slide number value)) (Dict.toList model.sliders)
+                            ( camera, filming ) =
+                                case joining.resume of
+                                    Film ->
+                                        ( Starting, [ InteropPorts.fromElm (Interop.AcquireRemoteCam { peer = peer }) ] )
+
+                                    Rest ->
+                                        ( Resting, [] )
+
+                            link =
+                                Linked peer camera
                         in
-                        if model.camera == Rolling then
-                            ( { model | link = Linked peer, camera = Starting }
-                            , Cmd.batch (InteropPorts.fromElm (Interop.AcquireRemoteCam { peer = peer }) :: slides)
-                            )
+                        ( { model | link = link }
+                        , Cmd.batch (filming ++ List.map (\( number, value ) -> send link (Slide number value)) (Dict.toList model.sliders))
+                        )
 
-                        else
-                            ( { model | link = Linked peer }, Cmd.batch slides )
+                Dialing _ ->
+                    spare
 
-                _ ->
-                    ( model, InteropPorts.fromElm (Interop.ReleaseRemote { peer = peer }) )
+                Parked _ ->
+                    spare
+
+                Linked _ _ ->
+                    spare
 
         GotInterop (Interop.AcquireRemoteErr { code, error }) ->
             case model.link of
@@ -399,9 +498,15 @@ update navigation msg model =
                         )
 
                     else
-                        ( { model | link = Parked { code = code, error = error }, camera = Resting }, Cmd.none )
+                        ( { model | link = Parked { code = code, error = error } }, Cmd.none )
 
-                _ ->
+                Dialing _ ->
+                    ( model, Cmd.none )
+
+                Parked _ ->
+                    ( model, Cmd.none )
+
+                Linked _ _ ->
                     ( model, Cmd.none )
 
         GotInterop (Interop.RemoteReceived received) ->
@@ -409,26 +514,41 @@ update navigation msg model =
 
         GotInterop (Interop.RemoteLost { code }) ->
             case model.link of
-                Linked peer ->
-                    ( { model
-                        | link = Tuple.first (join code)
-                        , camera =
-                            if model.camera == Rolling then
-                                Rolling
+                Linked peer camera ->
+                    let
+                        ( link, cmd ) =
+                            join
+                                (case camera of
+                                    Rolling ->
+                                        Film
 
-                            else
-                                Resting
+                                    Resting ->
+                                        Rest
+
+                                    Starting ->
+                                        Rest
+
+                                    Jammed _ ->
+                                        Rest
+                                )
+                                code
+                    in
+                    ( { model
+                        | link = link
                         , fingers = Dict.empty
                         , pads = Dict.map (\_ touch -> { touch | held = False }) model.pads
                       }
-                    , Cmd.batch [ InteropPorts.fromElm (Interop.ReleaseRemote { peer = peer }), Tuple.second (join code) ]
+                    , Cmd.batch [ InteropPorts.fromElm (Interop.ReleaseRemote { peer = peer }), cmd ]
                     )
 
-                _ ->
+                Dialing _ ->
                     ( model, Cmd.none )
 
-        GotInterop _ ->
-            ( model, Cmd.none )
+                Joining _ ->
+                    ( model, Cmd.none )
+
+                Parked _ ->
+                    ( model, Cmd.none )
 
 
 visit : Maybe Navigation.Key -> String -> Cmd msg
@@ -439,10 +559,16 @@ visit navigation path =
 send : Link -> Signal -> Cmd Msg
 send link signal =
     case link of
-        Linked peer ->
+        Linked peer _ ->
             InteropPorts.fromElm (Interop.SendRemote { peer = peer, text = encode signal })
 
-        _ ->
+        Dialing _ ->
+            Cmd.none
+
+        Joining _ ->
+            Cmd.none
+
+        Parked _ ->
             Cmd.none
 
 
@@ -457,41 +583,62 @@ view model =
         , class "pt-[max(0.75rem,env(safe-area-inset-top))] pr-[max(0.75rem,env(safe-area-inset-right))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))]"
         ]
         (case model.link of
+            Dialing digits ->
+                [ panel
+                    [ p [ class "text-[11px] leading-relaxed font-medium tracking-[0.08em] text-white/70 uppercase" ] [ text "Enter the code shown on your computer" ]
+                    , p [ class "font-mono text-4xl tracking-[0.3em] text-[#6effd6] tabular-nums" ] [ text (String.padRight 4 '·' digits) ]
+                    ]
+                , keypad { off = False }
+                , bar Nothing clear
+                ]
+
             Joining { code } ->
-                [ div [ class well, class "flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-8 text-center", attribute "role" "status" ]
+                [ panel
                     [ p [ class "text-[11px] leading-relaxed font-medium tracking-[0.08em] text-white/70 uppercase" ] [ text "Linking" ]
                     , p [ class "animate-pulse font-mono text-4xl tracking-[0.3em] text-[#6effd6] tabular-nums" ] [ text code ]
                     , p [ class "text-xs text-white/50" ] [ text ("Open /" ++ code ++ " on your computer") ]
                     ]
                 ]
 
-            _ ->
-                (case model.link of
-                    Linked _ ->
-                        [ div [ class "grid min-h-0 flex-1 gap-2.5 portrait:grid-rows-[2fr_3fr] landscape:grid-cols-5" ]
-                            [ div [ class "grid min-h-0 grid-cols-5 grid-rows-[1fr_auto] landscape:col-span-2 gap-1.5 landscape:gap-2.5" ]
-                                (List.map (\number -> fader (Set.member number model.echo.used.sliders) number (Maybe.withDefault 0 (Dict.get number model.sliders))) (List.range 0 4)
-                                    ++ List.map (key model) (List.range 0 4)
-                                )
-                            , surface model
-                            ]
+            Parked { code, error } ->
+                [ panel
+                    [ p [ class "text-xs text-[#f7e300]" ] [ text error ]
+                    , button
+                        [ type_ "button"
+                        , class tile
+                        , class (plate False)
+                        , class "px-4 text-[11px] tracking-[0.04em] uppercase"
+                        , attribute "aria-label" ("Try " ++ code ++ " again")
+                        , on "pointerdown" (Decode.succeed RetryPressed)
                         ]
+                        [ text "Try again" ]
+                    ]
+                , keypad { off = True }
+                , bar Nothing clear
+                ]
 
-                    _ ->
-                        [ dial model.link, keys model ]
-                )
-                    ++ [ case ( model.link, model.camera ) of
-                            ( Linked _, Jammed error ) ->
-                                p [ class "truncate text-center text-xs text-[#f7e300]" ] [ text ("Camera: " ++ error) ]
+            Linked _ camera ->
+                [ div [ class "grid min-h-0 flex-1 gap-2.5 portrait:grid-rows-[2fr_3fr] landscape:grid-cols-5" ]
+                    [ div [ class "grid min-h-0 grid-cols-5 grid-rows-[1fr_auto] landscape:col-span-2 gap-1.5 landscape:gap-2.5" ]
+                        (List.map (\number -> fader (Set.member number model.echo.used.sliders) number (Maybe.withDefault 0 (Dict.get number model.sliders))) (List.range 0 4)
+                            ++ List.map (switch model.echo) (List.range 0 4)
+                        )
+                    , surface model
+                    ]
+                , case camera of
+                    Jammed error ->
+                        p [ class "truncate text-center text-xs text-[#f7e300]" ] [ text ("Camera: " ++ error) ]
 
-                            _ ->
-                                text ""
-                       , div [ class "flex h-14 items-stretch gap-2.5 border-t border-white/15 pt-2.5" ]
-                            [ lens model
-                            , div [ class "flex-1" ] []
-                            , tapper model
-                            ]
-                       ]
+                    Resting ->
+                        text ""
+
+                    Starting ->
+                        text ""
+
+                    Rolling ->
+                        text ""
+                , bar (Just camera) (tapper model)
+                ]
         )
 
 
@@ -514,69 +661,45 @@ plate lit =
         "border-[#2e2e2e] bg-[#161616] text-white/85"
 
 
-dial : Link -> Html Msg
-dial link =
+panel : List (Html Msg) -> Html Msg
+panel =
     div [ class well, class "flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-8 text-center", attribute "role" "status" ]
-        (case link of
-            Dialing digits ->
-                [ p [ class "text-[11px] leading-relaxed font-medium tracking-[0.08em] text-white/70 uppercase" ] [ text "Enter the code shown on your computer" ]
-                , p [ class "font-mono text-4xl tracking-[0.3em] text-[#6effd6] tabular-nums" ] [ text (String.padRight 4 '·' digits) ]
-                ]
-
-            Parked { code, error } ->
-                [ p [ class "text-xs text-[#f7e300]" ] [ text error ]
-                , button
-                    [ type_ "button"
-                    , class tile
-                    , class (plate False)
-                    , class "px-4 text-[11px] tracking-[0.04em] uppercase"
-                    , attribute "aria-label" ("Try " ++ code ++ " again")
-                    , on "pointerdown" (Decode.succeed RetryPressed)
-                    ]
-                    [ text "Try again" ]
-                ]
-
-            _ ->
-                []
-        )
 
 
-unlinked : Link -> Bool
-unlinked link =
-    case link of
-        Linked _ ->
-            False
-
-        _ ->
-            True
-
-
-dialing : Link -> Bool
-dialing link =
-    case link of
-        Dialing _ ->
-            True
-
-        _ ->
-            False
+bar : Maybe Camera -> Html Msg -> Html Msg
+bar camera action =
+    div [ class "flex h-14 items-stretch gap-2.5 border-t border-white/15 pt-2.5" ]
+        [ lens camera
+        , div [ class "flex-1" ] []
+        , action
+        ]
 
 
-lens : Model -> Html Msg
-lens model =
+lens : Maybe Camera -> Html Msg
+lens camera =
     button
         [ type_ "button"
         , class "flex w-11 shrink-0 items-center justify-center rounded-xs border outline-none transition-[background-color,box-shadow,color] duration-150 disabled:opacity-40"
-        , class (plate (model.camera == Rolling))
-        , classList [ ( "animate-pulse", model.camera == Starting ) ]
+        , class (plate (camera == Just Rolling))
+        , classList [ ( "animate-pulse", camera == Just Starting ) ]
         , attribute "aria-label"
-            (case model.camera of
-                Rolling ->
+            (case camera of
+                Just Rolling ->
                     "Stop the camera"
 
-                _ ->
+                Just Resting ->
+                    "Start the camera"
+
+                Just Starting ->
+                    "Start the camera"
+
+                Just (Jammed _) ->
+                    "Start the camera"
+
+                Nothing ->
                     "Start the camera"
             )
-        , disabled (unlinked model.link)
+        , disabled (camera == Nothing)
         , on "pointerdown" (Decode.succeed CameraPressed)
         ]
         [ Phosphor.videoCamera Phosphor.Regular |> Phosphor.withClass "size-5" |> Phosphor.toHtml [] ]
@@ -665,77 +788,79 @@ fader used number value =
         [ div [ class "absolute inset-x-0 bottom-0 bg-[#6effd6]", style "height" (percent value) ] [] ]
 
 
-keys : Model -> Html Msg
-keys model =
-    div [ class "grid grid-cols-10 gap-1.5 landscape:gap-2.5" ] (List.map (key model) (List.range 0 9))
+keypad : { off : Bool } -> Html Msg
+keypad { off } =
+    div [ class "grid grid-cols-10 gap-1.5 landscape:gap-2.5" ]
+        (List.map (\number -> key { label = "Digit " ++ String.fromInt number, lit = False, off = off, msg = DigitPressed number } number) (List.range 0 9))
 
 
-key : Model -> Int -> Html Msg
-key model number =
+switch : Echo -> Int -> Html Msg
+switch { switches, used } number =
     let
         lit =
-            Set.member number model.echo.switches
+            Set.member number switches
     in
+    key
+        { label =
+            "Switch "
+                ++ String.fromInt number
+                ++ (if lit then
+                        " on"
+
+                    else
+                        " off"
+                   )
+        , lit = lit
+        , off = not (Set.member number used.switches)
+        , msg = SwitchPressed number
+        }
+        number
+
+
+key : { label : String, lit : Bool, off : Bool, msg : Msg } -> Int -> Html Msg
+key { label, lit, off, msg } number =
     button
         [ type_ "button"
         , class tile
         , class (plate lit)
-        , attribute "aria-label"
-            (case model.link of
-                Linked _ ->
-                    "Switch "
-                        ++ String.fromInt number
-                        ++ (if lit then
-                                " on"
-
-                            else
-                                " off"
-                           )
-
-                _ ->
-                    "Digit " ++ String.fromInt number
-            )
-        , disabled (not (dialing model.link || Set.member number model.echo.used.switches))
-        , on "pointerdown" (Decode.succeed (KeyPressed number))
+        , attribute "aria-label" label
+        , disabled off
+        , on "pointerdown" (Decode.succeed msg)
         ]
         [ text (String.fromInt number) ]
 
 
 tapper : Model -> Html Msg
 tapper model =
-    let
-        tap =
-            on "pointerdown" (Decode.map TapPressed (Decode.field "timeStamp" Decode.float))
-    in
-    case model.link of
-        Linked _ ->
-            button
-                [ type_ "button"
-                , class "flex shrink-0 items-center gap-2 rounded-xs border px-3.5 outline-none active:brightness-110"
-                , class (plate True)
-                , attribute "aria-label" "Tap"
-                , tap
-                ]
-                [ Phosphor.handTap Phosphor.Bold |> Phosphor.withClass "size-5" |> Phosphor.toHtml []
-                , span [ class "text-base font-semibold tabular-nums" ] [ text (String.padLeft 3 '0' (String.fromInt (round model.echo.bpm))) ]
-                , span [ class "text-[9px] font-semibold tracking-[0.08em] text-black/70 uppercase" ] [ text "Bpm" ]
-                , Html.Keyed.node "span"
-                    [ class "flex" ]
-                    [ ( String.fromFloat model.echo.bpm ++ " " ++ String.fromInt model.taps
-                      , span [ class "size-1.5 animate-beat rounded-full bg-black", style "animation-duration" (String.fromFloat (60 / model.echo.bpm) ++ "s") ] []
-                      )
-                    ]
-                ]
+    button
+        [ type_ "button"
+        , class "flex shrink-0 items-center gap-2 rounded-xs border px-3.5 outline-none active:brightness-110"
+        , class (plate True)
+        , attribute "aria-label" "Tap"
+        , on "pointerdown" (Decode.map TapPressed (Decode.field "timeStamp" Decode.float))
+        ]
+        [ Phosphor.handTap Phosphor.Bold |> Phosphor.withClass "size-5" |> Phosphor.toHtml []
+        , span [ class "text-base font-semibold tabular-nums" ] [ text (String.padLeft 3 '0' (String.fromInt (round model.echo.bpm))) ]
+        , span [ class "text-[9px] font-semibold tracking-[0.08em] text-black/70 uppercase" ] [ text "Bpm" ]
+        , Html.Keyed.node "span"
+            [ class "flex" ]
+            [ ( String.fromFloat model.echo.bpm ++ " " ++ String.fromInt model.taps
+              , span [ class "size-1.5 animate-beat rounded-full bg-black", style "animation-duration" (String.fromFloat (60 / model.echo.bpm) ++ "s") ] []
+              )
+            ]
+        ]
 
-        _ ->
-            button
-                [ type_ "button"
-                , class "flex shrink-0 items-center rounded-xs border px-4 text-[11px] font-medium tracking-[0.04em] uppercase outline-none active:brightness-125"
-                , class (plate False)
-                , attribute "aria-label" "Clear"
-                , tap
-                ]
-                [ text "Clear" ]
+
+clear : Html Msg
+clear =
+    button
+        [ type_ "button"
+        , class "flex shrink-0 items-center rounded-xs border px-4 text-[11px] font-medium tracking-[0.04em] uppercase outline-none active:brightness-125"
+        , class (plate False)
+        , attribute "aria-label" "Clear"
+        , on "pointerdown" (Decode.succeed ClearPressed)
+        ]
+        [ text "Clear" ]
 
 
 flag : Bool -> String

@@ -267,7 +267,7 @@ suite =
         , test "a session nobody is waiting for does not sign in" <|
             \_ ->
                 start
-                    |> ProgramTest.update (Main.GotSession (Ok { access = "access", refresh = "refresh", account = "account", expires = Time.millisToPosix 0 }))
+                    |> ProgramTest.update (Main.SignInMsg (Main.GotSession (Ok { access = "access", refresh = "refresh", account = "account", expires = Time.millisToPosix 0 })))
                     |> ProgramTest.expectViewHas [ Selector.tag "button", Selector.containing [ Selector.text "Open AI" ] ]
         , test "a camera that was disconnected is reported" <|
             \_ ->
@@ -474,6 +474,31 @@ suite =
                     |> interop [ ( "tag", Encode.string "ReadFileErr" ), ( "name", Encode.string "a.wgsl" ), ( "error", Encode.string "gone" ) ]
                     |> ProgramTest.ensureViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "a.wgsl: gone") ]
                     |> ProgramTest.expectViewHas [ Selector.id "editor", Selector.attribute (Html.Attributes.value "kept") ]
+        , test "a file that cannot be read leaves the open one open" <|
+            \_ ->
+                mounted
+                    |> picked "a.wgsl"
+                    |> read "a.wgsl" "code"
+                    |> picked "b.wgsl"
+                    |> interop [ ( "tag", Encode.string "ReadFileErr" ), ( "name", Encode.string "nested/b.wgsl" ), ( "error", Encode.string "gone" ) ]
+                    |> ProgramTest.ensureViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "nested/b.wgsl: gone") ]
+                    |> ProgramTest.expectView (Query.find [ Selector.id "folder" ] >> Query.has [ Selector.text "a.wgsl" ])
+        , test "an edit after a file could not be read still goes to the draft" <|
+            \_ ->
+                let
+                    typed =
+                        ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) (Event.input "kept")
+                in
+                start
+                    |> typed
+                    |> ProgramTest.expectLastEffect
+                        (\drafted ->
+                            mounted
+                                |> picked "a.wgsl"
+                                |> interop [ ( "tag", Encode.string "ReadFileErr" ), ( "name", Encode.string "a.wgsl" ), ( "error", Encode.string "gone" ) ]
+                                |> typed
+                                |> ProgramTest.expectLastEffect (Expect.equal drafted)
+                        )
         , test "an edit that cannot be saved to its file is reported until one is" <|
             \_ ->
                 mounted
@@ -491,15 +516,31 @@ suite =
                     |> ProgramTest.ensureView (\_ -> Expect.equal (Ok Main.NewPressed) (decoded "Mac" (option "KeyN")))
                     |> ProgramTest.update Main.NewPressed
                     |> ProgramTest.ensureView (Query.find [ Selector.id "folder" ] >> Query.hasNot [ Selector.text "a.wgsl" ])
-                    |> interop [ ( "tag", Encode.string "SaveFileOk" ), ( "name", Encode.string "new.wgsl" ) ]
+                    |> kept "new.wgsl" True
+                    |> ProgramTest.ensureView (Query.find [ Selector.id "folder" ] >> Query.has [ Selector.text "new.wgsl" ])
+                    |> ProgramTest.update Main.FilesPressed
+                    |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "role" "option"), Selector.containing [ Selector.text "new.wgsl" ] ]
+        , test "a new shader saved without a folder is named in the status bar, and a failed edit of it is reported" <|
+            \_ ->
+                start
+                    |> kept "new.wgsl" False
+                    |> ProgramTest.ensureViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Open a folder"), Selector.containing [ Selector.text "new.wgsl" ] ]
+                    |> interop [ ( "tag", Encode.string "WriteFileErr" ), ( "name", Encode.string "new.wgsl" ), ( "error", Encode.string "denied" ) ]
+                    |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "new.wgsl: denied") ]
+        , test "a folder opened after a shader was saved leaves it open" <|
+            \_ ->
+                start
+                    |> kept "new.wgsl" False
+                    |> interop [ ( "tag", Encode.string "AcquireFolderOk" ), ( "folder", Encode.null ), ( "name", Encode.string "shaders" ) ]
+                    |> listed [ "a.wgsl" ]
                     |> ProgramTest.expectView (Query.find [ Selector.id "folder" ] >> Query.has [ Selector.text "new.wgsl" ])
         , test "a folder picker that fails is reported, a cancelled one is not" <|
             \_ ->
                 start
-                    |> interop [ ( "tag", Encode.string "AcquireFolderErr" ), ( "error", Encode.null ) ]
+                    |> interop [ ( "tag", Encode.string "AcquireFolderErr" ), ( "cause", Encode.object [ ( "tag", Encode.string "Cancelled" ) ] ) ]
                     |> interop [ ( "tag", Encode.string "AcquireGpuOk" ), ( "gpu", Encode.null ) ]
                     |> ProgramTest.ensureViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Compiling the shader…") ]
-                    |> interop [ ( "tag", Encode.string "AcquireFolderErr" ), ( "error", Encode.string "no" ) ]
+                    |> interop [ ( "tag", Encode.string "AcquireFolderErr" ), ( "cause", Encode.object [ ( "tag", Encode.string "PickerFailed" ), ( "error", Encode.string "no" ) ] ) ]
                     |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Folder: no") ]
         , test "command P finds a shader by some of its letters, and the arrows and enter open one" <|
             \_ ->
@@ -536,14 +577,35 @@ suite =
                                 |> List.map (\fields -> Event.simulate (keydown fields) view |> Event.toResult |> Result.mapError (\_ -> ()))
                                 |> Expect.equal [ Err (), Err (), Err () ]
                         )
-        , test "a remembered folder reopens the file it had open" <|
+        , test "a remembered file is reopened and rendered, even when it is read before the GPU starts" <|
             \_ ->
-                recalled
-                    |> listed [ "a.wgsl", "nested/b.wgsl" ]
-                    |> read "nested/b.wgsl" "code"
+                start
+                    |> stored "editor.good" good
+                    |> reopened "nested/b.wgsl" "code"
                     |> ProgramTest.ensureViewHas [ Selector.id "editor", Selector.attribute (Html.Attributes.value "code") ]
-                    |> ProgramTest.expectView (Query.find [ Selector.id "folder" ] >> Query.has [ Selector.text "nested/b.wgsl" ])
-        , test "a remembered folder whose file is gone opens without one" <|
+                    |> ProgramTest.ensureViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Open a folder"), Selector.containing [ Selector.text "nested/b.wgsl" ] ]
+                    |> interop [ ( "tag", Encode.string "AcquireGpuOk" ), ( "gpu", Encode.null ) ]
+                    |> interop [ ( "tag", Encode.string "CompileShaderOk" ), ( "code", Encode.string good ), ( "pipeline", Encode.null ) ]
+                    |> interop [ ( "tag", Encode.string "CompileShaderOk" ), ( "code", Encode.string "code" ), ( "pipeline", Encode.null ) ]
+                    |> ProgramTest.expectView (Query.find [ Selector.attribute (Html.Attributes.attribute "aria-label" "Render") ] >> Query.has [ Selector.disabled True ])
+        , test "a remembered file waits to be allowed again, then replaces the demo" <|
+            \_ ->
+                start
+                    |> interop [ ( "tag", Encode.string "RecallFileErr" ), ( "cause", Encode.object [ ( "tag", Encode.string "Ungranted" ), ( "name", Encode.string "a.wgsl" ) ] ) ]
+                    |> ProgramTest.ensureViewHasNot [ Selector.id "editor", Selector.attribute (Html.Attributes.value "code") ]
+                    |> ProgramTest.simulateDomEvent (Query.find [ Selector.attribute (Html.Attributes.attribute "aria-label" "Reopen a.wgsl") ]) Event.click
+                    |> reopened "a.wgsl" "code"
+                    |> ProgramTest.ensureViewHasNot [ Selector.attribute (Html.Attributes.attribute "aria-label" "Reopen a.wgsl") ]
+                    |> ProgramTest.expectViewHas [ Selector.id "editor", Selector.attribute (Html.Attributes.value "code") ]
+        , test "a remembered file that is gone is reported, and no remembered file is not" <|
+            \_ ->
+                start
+                    |> interop [ ( "tag", Encode.string "RecallFileErr" ), ( "cause", Encode.object [ ( "tag", Encode.string "Unremembered" ) ] ) ]
+                    |> interop [ ( "tag", Encode.string "AcquireGpuOk" ), ( "gpu", Encode.null ) ]
+                    |> ProgramTest.ensureViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Compiling the shader…") ]
+                    |> interop [ ( "tag", Encode.string "RecallFileErr" ), ( "cause", Encode.object [ ( "tag", Encode.string "Unreadable" ), ( "name", Encode.string "a.wgsl" ), ( "error", Encode.string "gone" ) ] ) ]
+                    |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "a.wgsl: gone") ]
+        , test "a remembered folder that is allowed opens without a file" <|
             \_ ->
                 recalled
                     |> listed [ "a.wgsl" ]
@@ -558,7 +620,7 @@ suite =
         , test "a remembered folder that is gone is reported" <|
             \_ ->
                 recalled
-                    |> interop [ ( "tag", Encode.string "ListFolderErr" ), ( "name", Encode.string "shaders" ), ( "error", Encode.string "gone" ) ]
+                    |> interop [ ( "tag", Encode.string "ListFolderErr" ), ( "name", Encode.string "shaders" ), ( "cause", Encode.object [ ( "tag", Encode.string "AccessFailed" ), ( "error", Encode.string "gone" ) ] ) ]
                     |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Folder: gone") ]
         , test "a saved draft is restored" <|
             \_ ->
@@ -1014,7 +1076,6 @@ recalled : ProgramTest Main.Model Main.Msg (Cmd Main.Msg)
 recalled =
     start
         |> interop [ ( "tag", Encode.string "RecallFolderOk" ), ( "folder", Encode.null ), ( "name", Encode.string "shaders" ) ]
-        |> stored "editor.file" "nested/b.wgsl"
 
 
 listed : List String -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg) -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg)
@@ -1024,7 +1085,17 @@ listed files =
 
 denied : ProgramTest Main.Model Main.Msg (Cmd Main.Msg) -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg)
 denied =
-    interop [ ( "tag", Encode.string "ListFolderErr" ), ( "name", Encode.string "shaders" ), ( "error", Encode.null ) ]
+    interop [ ( "tag", Encode.string "ListFolderErr" ), ( "name", Encode.string "shaders" ), ( "cause", Encode.object [ ( "tag", Encode.string "Denied" ) ] ) ]
+
+
+kept : String -> Bool -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg) -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg)
+kept name inside =
+    interop [ ( "tag", Encode.string "SaveFileOk" ), ( "file", Encode.null ), ( "name", Encode.string name ), ( "inside", Encode.bool inside ) ]
+
+
+reopened : String -> String -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg) -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg)
+reopened name text =
+    interop [ ( "tag", Encode.string "RecallFileOk" ), ( "file", Encode.null ), ( "name", Encode.string name ), ( "text", Encode.string text ) ]
 
 
 picked : String -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg) -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg)
@@ -1035,7 +1106,7 @@ picked name =
 
 read : String -> String -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg) -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg)
 read name text =
-    interop [ ( "tag", Encode.string "ReadFileOk" ), ( "name", Encode.string name ), ( "text", Encode.string text ) ]
+    interop [ ( "tag", Encode.string "ReadFileOk" ), ( "file", Encode.null ), ( "name", Encode.string name ), ( "text", Encode.string text ) ]
 
 
 camera : Query.Single Main.Msg -> Expect.Expectation
@@ -1046,11 +1117,11 @@ camera =
 signIn : ProgramTest Main.Model Main.Msg (Cmd Main.Msg) -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg)
 signIn =
     ProgramTest.update Main.OpenAiPressed
-        >> ProgramTest.update (Main.GotCode (Ok { id = "id", user = "ABCD-EFGH", interval = 5 }))
-        >> ProgramTest.update Main.CodePressed
-        >> ProgramTest.update (Main.Polled (Ok (Just { code = "code", verifier = "verifier" })))
-        >> ProgramTest.update (Main.GotSession (Ok { access = "access", refresh = "refresh", account = "account", expires = Time.millisToPosix 0 }))
-        >> ProgramTest.update (Main.GotModels (Ok [ first, second ]))
+        >> ProgramTest.update (Main.SignInMsg (Main.GotCode (Ok { id = "id", user = "ABCD-EFGH", interval = 5 })))
+        >> ProgramTest.update (Main.SignInMsg Main.CodePressed)
+        >> ProgramTest.update (Main.SignInMsg (Main.Polled (Ok (Just { code = "code", verifier = "verifier" }))))
+        >> ProgramTest.update (Main.SignInMsg (Main.GotSession (Ok { access = "access", refresh = "refresh", account = "account", expires = Time.millisToPosix 0 })))
+        >> ProgramTest.update (Main.SignInMsg (Main.GotModels (Ok [ first, second ])))
 
 
 first : Codex.Model

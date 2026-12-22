@@ -64,7 +64,10 @@ shared count old new =
             else
                 count
 
-        _ ->
+        ( [], _ ) ->
+            count
+
+        ( _ :: _, [] ) ->
             count
 
 

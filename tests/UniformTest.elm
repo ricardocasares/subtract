@@ -17,9 +17,9 @@ suite =
 }
 """
                     |> Expect.equal
-                        [ { offset = 0, scalar = Uniform.F32, count = 2, source = Uniform.Resolution }
-                        , { offset = 8, scalar = Uniform.F32, count = 1, source = Uniform.Time }
-                        , { offset = 16, scalar = Uniform.U32, count = 2, source = Uniform.Mouse }
+                        [ { offset = 0, scalar = Uniform.F32, count = 2, source = Uniform.Feed Uniform.Resolution }
+                        , { offset = 8, scalar = Uniform.F32, count = 1, source = Uniform.Feed Uniform.Time }
+                        , { offset = 16, scalar = Uniform.U32, count = 2, source = Uniform.Feed Uniform.Mouse }
                         ]
         , test "fields without annotation still take space" <|
             \_ ->
@@ -30,7 +30,7 @@ suite =
   mouse: vec2<u32>, // @mouse cursor
 }
 """
-                    |> Expect.equal [ { offset = 32, scalar = Uniform.U32, count = 2, source = Uniform.Mouse } ]
+                    |> Expect.equal [ { offset = 32, scalar = Uniform.U32, count = 2, source = Uniform.Feed Uniform.Mouse } ]
         , test "fields after an unsupported type are not bound" <|
             \_ ->
                 Uniform.parse """struct Uniforms {
@@ -39,7 +39,7 @@ suite =
   mouse: vec2u, // @mouse
 }
 """
-                    |> Expect.equal [ { offset = 0, scalar = Uniform.F32, count = 1, source = Uniform.Time } ]
+                    |> Expect.equal [ { offset = 0, scalar = Uniform.F32, count = 1, source = Uniform.Feed Uniform.Time } ]
         , test "binds audio sources" <|
             \_ ->
                 Uniform.parse """struct Uniforms {
@@ -52,12 +52,12 @@ suite =
 }
 """
                     |> Expect.equal
-                        [ { offset = 0, scalar = Uniform.F32, count = 1, source = Uniform.MicVolume }
-                        , { offset = 16, scalar = Uniform.F32, count = 3, source = Uniform.MicBands }
-                        , { offset = 28, scalar = Uniform.F32, count = 1, source = Uniform.TabVolume }
-                        , { offset = 32, scalar = Uniform.F32, count = 3, source = Uniform.TabBands }
-                        , { offset = 44, scalar = Uniform.F32, count = 1, source = Uniform.Bpm }
-                        , { offset = 48, scalar = Uniform.F32, count = 1, source = Uniform.Beat }
+                        [ { offset = 0, scalar = Uniform.F32, count = 1, source = Uniform.Feed Uniform.MicVolume }
+                        , { offset = 16, scalar = Uniform.F32, count = 3, source = Uniform.Feed Uniform.MicBands }
+                        , { offset = 28, scalar = Uniform.F32, count = 1, source = Uniform.Feed Uniform.TabVolume }
+                        , { offset = 32, scalar = Uniform.F32, count = 3, source = Uniform.Feed Uniform.TabBands }
+                        , { offset = 44, scalar = Uniform.F32, count = 1, source = Uniform.Feed Uniform.Bpm }
+                        , { offset = 48, scalar = Uniform.F32, count = 1, source = Uniform.Feed Uniform.Beat }
                         ]
         , test "bands on a field too small for them are not bound" <|
             \_ ->
@@ -67,7 +67,7 @@ suite =
   volume: f32, // @mic.volume
 }
 """
-                    |> Expect.equal [ { offset = 12, scalar = Uniform.F32, count = 1, source = Uniform.MicVolume } ]
+                    |> Expect.equal [ { offset = 12, scalar = Uniform.F32, count = 1, source = Uniform.Feed Uniform.MicVolume } ]
         , test "binds annotated resources to their binding" <|
             \_ ->
                 Uniform.bindings """@group(0) @binding(0) var<uniform> u: Uniforms;
@@ -107,8 +107,8 @@ suite =
 }
 """
                     |> Expect.equal
-                        [ { offset = 0, scalar = Uniform.F32, count = 1, source = Uniform.Switch 0 }
-                        , { offset = 4, scalar = Uniform.U32, count = 1, source = Uniform.Switch 4 }
+                        [ { offset = 0, scalar = Uniform.F32, count = 1, source = Uniform.Control (Uniform.Switch 0) }
+                        , { offset = 4, scalar = Uniform.U32, count = 1, source = Uniform.Control (Uniform.Switch 4) }
                         ]
         , test "binds the two fingers on the remote's pad and its sliders 0 to 4" <|
             \_ ->
@@ -125,9 +125,9 @@ suite =
 }
 """
                     |> Expect.equal
-                        [ { offset = 0, scalar = Uniform.F32, count = 2, source = Uniform.Pad 0 }
-                        , { offset = 16, scalar = Uniform.F32, count = 3, source = Uniform.Pad 1 }
-                        , { offset = 48, scalar = Uniform.F32, count = 1, source = Uniform.Slider 0 }
-                        , { offset = 52, scalar = Uniform.F32, count = 1, source = Uniform.Slider 4 }
+                        [ { offset = 0, scalar = Uniform.F32, count = 2, source = Uniform.Control (Uniform.Pad 0) }
+                        , { offset = 16, scalar = Uniform.F32, count = 3, source = Uniform.Control (Uniform.Pad 1) }
+                        , { offset = 48, scalar = Uniform.F32, count = 1, source = Uniform.Control (Uniform.Slider 0) }
+                        , { offset = 52, scalar = Uniform.F32, count = 1, source = Uniform.Control (Uniform.Slider 4) }
                         ]
         ]

@@ -92,7 +92,10 @@ edit input code primary others =
                                 ( Delete, True ) ->
                                     ( range.start, range.end + 1, "" )
 
-                                _ ->
+                                ( Backspace, False ) ->
+                                    ( range.start, range.end, "" )
+
+                                ( Delete, False ) ->
                                     ( range.start, range.end, "" )
 
                         from =

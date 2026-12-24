@@ -68,20 +68,20 @@ suite =
             \() ->
                 (Codex.models session).headers
                     |> Expect.equal [ ( "authorization", "Bearer access-token" ), ( "chatgpt-account-id", "account" ) ]
-        , Test.test "models for picking come by priority, with their efforts and whether they are fast" <|
+        , Test.test "models for picking come by priority, with their efforts and whether they are fast and see images" <|
             \() ->
                 ok """{"models":[
-                    {"slug":"b","display_name":"B","priority":2,"visibility":"list","supported_reasoning_levels":[],"additional_speed_tiers":["fast"]},
+                    {"slug":"b","display_name":"B","priority":2,"visibility":"list","supported_reasoning_levels":[],"additional_speed_tiers":["fast"],"input_modalities":["text"]},
                     {"slug":"hidden","display_name":"Hidden","priority":0,"visibility":"hide","supported_reasoning_levels":[]},
-                    {"slug":"a","display_name":"A","priority":1,"visibility":"list","default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low","description":"Quick"},{"effort":"medium","description":"Balanced"}],"service_tiers":[{"id":"priority","name":"Fast","description":"Faster"}]},
+                    {"slug":"a","display_name":"A","priority":1,"visibility":"list","default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low","description":"Quick"},{"effort":"medium","description":"Balanced"}],"service_tiers":[{"id":"priority","name":"Fast","description":"Faster"}],"input_modalities":["text","image"]},
                     {"slug":"c","display_name":"C","priority":3,"visibility":"list","supported_reasoning_levels":[{"effort":"high","description":"Deep"}],"service_tiers":[{"id":"flex","name":"Flex","description":"Cheaper"}]}
                 ]}"""
                     |> (Codex.models session).expect
                     |> Expect.equal
                         (Ok
-                            [ { slug = "a", name = "A", efforts = [ "low", "medium" ], effort = Just "medium", fastest = Codex.Fast }
-                            , { slug = "b", name = "B", efforts = [], effort = Nothing, fastest = Codex.Fast }
-                            , { slug = "c", name = "C", efforts = [ "high" ], effort = Nothing, fastest = Codex.Standard }
+                            [ { slug = "a", name = "A", efforts = [ "low", "medium" ], effort = Just "medium", fastest = Codex.Fast, vision = Codex.Sighted }
+                            , { slug = "b", name = "B", efforts = [], effort = Nothing, fastest = Codex.Fast, vision = Codex.Blind }
+                            , { slug = "c", name = "C", efforts = [ "high" ], effort = Nothing, fastest = Codex.Standard, vision = Codex.Sighted }
                             ]
                         )
         ]

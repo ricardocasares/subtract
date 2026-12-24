@@ -61,6 +61,7 @@ export type FromElm =
       data: {
         bands: { audio: JsonValue; offset: number }[];
         cams: { binding: number; cam: JsonValue }[];
+        capture: boolean;
         gpu: JsonValue;
         peers: { binding: number; peer: JsonValue }[];
         pipeline: JsonValue;
@@ -99,6 +100,8 @@ export type ToElm =
       tag: "CompileShaderErr";
     }
   | { error: string; tag: "GpuLost" }
+  | { image: string; tag: "CaptureOk" }
+  | { error: string; tag: "CaptureErr" }
   | {
       devices: { id: string; label: string }[];
       kind: "Cam" | "Mic";

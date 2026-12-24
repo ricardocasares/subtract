@@ -208,7 +208,9 @@ subscribe(async (msg) => {
           ({ peer }) => (peer as unknown as Peer).video.readyState < 2,
         )
       ) {
-        return;
+        return msg.data.capture
+          ? send({ tag: "CaptureErr", error: "Nothing to draw yet." })
+          : undefined;
       }
 
       for (const { offset, scalar, values } of msg.data.uniforms) {
@@ -326,7 +328,33 @@ subscribe(async (msg) => {
       pass.draw(3);
       pass.end();
 
-      return device.queue.submit([encoder.finish()]);
+      device.queue.submit([encoder.finish()]);
+
+      if (!msg.data.capture) {
+        return;
+      }
+
+      try {
+        const { canvas } = context;
+        const scale = Math.min(1, 1024 / Math.max(canvas.width, canvas.height));
+        const picture = document.createElement("canvas");
+        const flat = picture.getContext("2d");
+
+        if (!flat) {
+          return send({ tag: "CaptureErr", error: "No 2D context." });
+        }
+
+        picture.width = Math.round(canvas.width * scale);
+        picture.height = Math.round(canvas.height * scale);
+        flat.drawImage(canvas, 0, 0, picture.width, picture.height);
+
+        return send({
+          tag: "CaptureOk",
+          image: picture.toDataURL("image/jpeg"),
+        });
+      } catch (error) {
+        return send({ tag: "CaptureErr", error: String(error) });
+      }
     }
 
     case "ListDevices": {

@@ -215,6 +215,38 @@ suite =
                     |> ProgramTest.ensureViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Asking Open AI…") ]
                     |> press (plain "Escape")
                     |> ProgramTest.expectViewHasNot [ Selector.attribute (Html.Attributes.attribute "aria-label" "Asking Open AI…") ]
+        , test "escape cancels while the canvas is captured, and the late capture asks nothing" <|
+            \_ ->
+                capturing identity
+                    |> ProgramTest.ensureViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Asking Open AI…") ]
+                    |> press (plain "Escape")
+                    |> interop [ ( "tag", Encode.string "CaptureOk" ), ( "image", Encode.string "data:image/jpeg;base64,eA==" ) ]
+                    |> ProgramTest.expectViewHasNot [ Selector.attribute (Html.Attributes.attribute "aria-label" "Asking Open AI…") ]
+        , test "Open AI is asked once the canvas is captured" <|
+            \_ ->
+                capturing identity
+                    |> refusal
+                    |> ProgramTest.ensureViewHasNot [ Selector.attribute (Html.Attributes.attribute "aria-label" "Open AI: no") ]
+                    |> interop [ ( "tag", Encode.string "CaptureOk" ), ( "image", Encode.string "data:image/jpeg;base64,eA==" ) ]
+                    |> refusal
+                    |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Open AI: no") ]
+        , test "Open AI is asked when the canvas can't be captured" <|
+            \_ ->
+                capturing identity
+                    |> interop [ ( "tag", Encode.string "CaptureErr" ), ( "error", Encode.string "lost" ) ]
+                    |> refusal
+                    |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Open AI: no") ]
+        , test "Open AI is asked when there is nothing to draw" <|
+            \_ ->
+                capturing identity
+                    |> ProgramTest.update (Main.Ticked 16)
+                    |> refusal
+                    |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Open AI: no") ]
+        , test "a model that sees no images is asked without a capture" <|
+            \_ ->
+                capturing (ProgramTest.update (Main.ModelPicked second))
+                    |> refusal
+                    |> ProgramTest.expectViewHas [ Selector.attribute (Html.Attributes.attribute "aria-label" "Open AI: no") ]
         , test "command K opens and closes the shortcuts, which keep the other keys out" <|
             \_ ->
                 start
@@ -1032,8 +1064,15 @@ fault line from to =
 
 asked : ProgramTest Main.Model Main.Msg (Cmd Main.Msg)
 asked =
+    capturing identity
+        |> interop [ ( "tag", Encode.string "CaptureOk" ), ( "image", Encode.string "data:image/jpeg;base64,eA==" ) ]
+
+
+capturing : (ProgramTest Main.Model Main.Msg (Cmd Main.Msg) -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg)) -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg)
+capturing prepare =
     start
         |> signIn
+        |> prepare
         |> ProgramTest.simulateDomEvent (Query.find [ Selector.id "editor" ]) (Event.input "a\nb\nc")
         |> interop [ ( "tag", Encode.string "AcquireGpuOk" ), ( "gpu", Encode.null ) ]
         |> interop [ ( "tag", Encode.string "CompileShaderOk" ), ( "code", Encode.string "a\nb\nc" ), ( "pipeline", Encode.null ) ]
@@ -1044,6 +1083,11 @@ answered : ProgramTest Main.Model Main.Msg (Cmd Main.Msg) -> ProgramTest Main.Mo
 answered =
     ProgramTest.update (Main.GotPatches (Ok [ { from = { line = 2, column = 1 }, to = { line = 2, column = 2 }, text = "x" } ]))
         >> ProgramTest.update Main.PatchesPlaced
+
+
+refusal : ProgramTest Main.Model Main.Msg (Cmd Main.Msg) -> ProgramTest Main.Model Main.Msg (Cmd Main.Msg)
+refusal =
+    ProgramTest.update (Main.GotPatches (Err "no"))
 
 
 patched : ProgramTest Main.Model Main.Msg (Cmd Main.Msg)
@@ -1126,9 +1170,9 @@ signIn =
 
 first : Codex.Model
 first =
-    { slug = "first", name = "First", efforts = [], effort = Nothing, fastest = Codex.Standard }
+    { slug = "first", name = "First", efforts = [], effort = Nothing, fastest = Codex.Standard, vision = Codex.Sighted }
 
 
 second : Codex.Model
 second =
-    { slug = "second", name = "Second", efforts = [], effort = Nothing, fastest = Codex.Standard }
+    { slug = "second", name = "Second", efforts = [], effort = Nothing, fastest = Codex.Standard, vision = Codex.Blind }

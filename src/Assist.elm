@@ -85,10 +85,11 @@ comment caret code =
             )
 
 
-{-| The request for patches to `code` that do what `prompt` says.
+{-| The request for patches to `code` that do what `prompt` says. `image` is the
+canvas as the user sees it, a data URL.
 -}
-ask : { session : Codex.Session, model : String, effort : Maybe String, speed : Codex.Speed, prompt : String, code : String } -> Codex.Request (List Patch)
-ask { session, model, effort, speed, prompt, code } =
+ask : { session : Codex.Session, model : String, effort : Maybe String, speed : Codex.Speed, prompt : String, code : String, image : Maybe String } -> Codex.Request (List Patch)
+ask { session, model, effort, speed, prompt, code, image } =
     { method = "POST"
     , url = "/openai/chatgpt/codex/responses"
     , headers = [ ( "authorization", "Bearer " ++ session.access ), ( "chatgpt-account-id", session.account ) ]
@@ -107,12 +108,15 @@ ask { session, model, effort, speed, prompt, code } =
                                 [ ( "type", Encode.string "message" )
                                 , ( "role", Encode.string "user" )
                                 , ( "content"
-                                  , Encode.list identity
-                                        [ Encode.object
-                                            [ ( "type", Encode.string "input_text" )
-                                            , ( "text", Encode.string ("Request:\n" ++ prompt ++ "\n\nShader, each line after its number and a bar:\n" ++ numbered code) )
+                                  , Encode.list Encode.object
+                                        (List.filterMap identity
+                                            [ Just
+                                                [ ( "type", Encode.string "input_text" )
+                                                , ( "text", Encode.string ("Request:\n" ++ prompt ++ "\n\nShader, each line after its number and a bar:\n" ++ numbered code) )
+                                                ]
+                                            , Maybe.map (\url -> [ ( "type", Encode.string "input_image" ), ( "image_url", Encode.string url ) ]) image
                                             ]
-                                        ]
+                                        )
                                   )
                                 ]
                             ]
@@ -161,6 +165,8 @@ instructions =
     """You edit the WGSL shader of a WebGPU playground. The request is a comment the user wrote in the shader. Answer with patches to the shader that carry it out, and nothing else.
 
 Write correct, readable WGSL that is cheap for the GPU and for memory: no needless texture samples, branches, loops or temporaries, work done once instead of per pixel where possible, and no dead code. Keep the style of the shader and change only what the request needs. Leave the request comment where it is.
+
+When there is an image, it is the canvas as the user sees it while asking: one frame, scaled down, without the editor that covers it. Use it to understand what the request refers to. It comes from the last version the user rendered, which may be older than the shader given.
 
 Never name a variable, parameter, function, struct or field with a WGSL keyword or reserved word, pick another name.
 - keywords: alias, continuing, default, diagnostic, discard, enable, loop, override, requires.

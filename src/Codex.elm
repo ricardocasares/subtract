@@ -1,5 +1,5 @@
 module Codex exposing
-    ( Request, Code, Grant, Session, Model, Speed(..)
+    ( Request, Code, Grant, Session, Model, Speed(..), Vision(..)
     , askCode, poll, exchange, models
     , verification, encode, decode, expect
     )
@@ -9,7 +9,7 @@ browser: OpenAI gives a code, the user enters it at `verification`, and the
 app polls until they have. Requests go through the dev server's proxy
 (`/openai/auth` and `/openai/chatgpt`, in `vite.config.ts`).
 
-@docs Request, Code, Grant, Session, Model, Speed
+@docs Request, Code, Grant, Session, Model, Speed, Vision
 @docs askCode, poll, exchange, models
 @docs verification, encode, decode, expect
 
@@ -70,6 +70,7 @@ type alias Model =
     , efforts : List String
     , effort : Maybe String
     , fastest : Speed
+    , vision : Vision
     }
 
 
@@ -78,6 +79,13 @@ type alias Model =
 type Speed
     = Standard
     | Fast
+
+
+{-| Whether a model takes images.
+-}
+type Vision
+    = Sighted
+    | Blind
 
 
 {-| The Codex CLI's.
@@ -209,8 +217,8 @@ listed =
         )
         (Decode.field "priority" Decode.int)
         (Decode.field "visibility" Decode.string)
-        (Decode.map6
-            (\slug name efforts effort tiers speeds ->
+        (Decode.map7
+            (\slug name efforts effort tiers speeds modalities ->
                 Model slug
                     name
                     efforts
@@ -221,6 +229,12 @@ listed =
                      else
                         Standard
                     )
+                    (if List.member "image" modalities then
+                        Sighted
+
+                     else
+                        Blind
+                    )
             )
             (Decode.field "slug" Decode.string)
             (Decode.field "display_name" Decode.string)
@@ -228,6 +242,7 @@ listed =
             (Decode.maybe (Decode.field "default_reasoning_level" Decode.string))
             (Decode.oneOf [ Decode.field "service_tiers" (Decode.list (Decode.field "id" Decode.string)), Decode.succeed [] ])
             (Decode.oneOf [ Decode.field "additional_speed_tiers" (Decode.list Decode.string), Decode.succeed [] ])
+            (Decode.oneOf [ Decode.field "input_modalities" (Decode.list Decode.string), Decode.succeed [ "image" ] ])
         )
 
 

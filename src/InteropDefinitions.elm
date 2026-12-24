@@ -66,7 +66,7 @@ sound (TabHandle value) =
 type FromElm
     = AcquireGpu { canvas : String }
     | CompileShader { gpu : Gpu, code : String, cams : List Int, spectra : List Int, samplers : List Int }
-    | Draw { gpu : Gpu, pipeline : Pipeline, uniforms : List { offset : Int, scalar : Uniform.Scalar, values : List Float }, cams : List { binding : Int, cam : Cam }, tabs : List { binding : Int, tab : Tab }, peers : List { binding : Int, peer : Peer }, spectra : List { binding : Int, audio : Mic }, samplers : List Int, volumes : List { offset : Int, audio : Mic }, bands : List { offset : Int, audio : Mic } }
+    | Draw { gpu : Gpu, pipeline : Pipeline, uniforms : List { offset : Int, scalar : Uniform.Scalar, values : List Float }, cams : List { binding : Int, cam : Cam }, tabs : List { binding : Int, tab : Tab }, peers : List { binding : Int, peer : Peer }, spectra : List { binding : Int, audio : Mic }, samplers : List Int, volumes : List { offset : Int, audio : Mic }, bands : List { offset : Int, audio : Mic }, capture : Bool }
     | ListDevices { kind : Kind, order : Order }
     | AcquireCam { device : String }
     | ReleaseCam { cam : Cam }
@@ -136,6 +136,8 @@ type ToElm
     | CompileShaderOk { pipeline : Pipeline, code : String }
     | CompileShaderErr { code : String, error : String, faults : List Fault }
     | GpuLost { error : String }
+    | CaptureOk { image : String }
+    | CaptureErr { error : String }
     | ListDevicesOk { kind : Kind, order : Order, devices : List { id : String, label : String } }
     | ListDevicesErr { kind : Kind, error : String }
     | AcquireCamOk { device : String, cam : Cam }
@@ -348,6 +350,7 @@ fromElm =
                 , TsEncode.required "samplers" .samplers (TsEncode.list TsEncode.int)
                 , TsEncode.required "volumes" .volumes (TsEncode.list audio)
                 , TsEncode.required "bands" .bands (TsEncode.list audio)
+                , TsEncode.required "capture" .capture TsEncode.bool
                 ]
             )
         |> TsEncode.variantTagged "ListDevices"
@@ -586,6 +589,8 @@ toElm =
         , ( "CompileShaderOk", TsDecode.map2 (\pipeline code -> CompileShaderOk { pipeline = pipeline, code = code }) (TsDecode.field "pipeline" (TsDecode.map PipelineHandle TsDecode.value)) (TsDecode.field "code" TsDecode.string) )
         , ( "CompileShaderErr", TsDecode.map3 (\code error faults -> CompileShaderErr { code = code, error = error, faults = faults }) (TsDecode.field "code" TsDecode.string) (TsDecode.field "error" TsDecode.string) (TsDecode.field "faults" (TsDecode.list fault)) )
         , ( "GpuLost", TsDecode.map (\error -> GpuLost { error = error }) (TsDecode.field "error" TsDecode.string) )
+        , ( "CaptureOk", TsDecode.map (\image -> CaptureOk { image = image }) (TsDecode.field "image" TsDecode.string) )
+        , ( "CaptureErr", TsDecode.map (\error -> CaptureErr { error = error }) (TsDecode.field "error" TsDecode.string) )
         , ( "ListDevicesOk", TsDecode.map3 (\found turn devices -> ListDevicesOk { kind = found, order = turn, devices = devices }) (TsDecode.field "kind" kind) (TsDecode.field "order" order) (TsDecode.field "devices" (TsDecode.list entry)) )
         , ( "ListDevicesErr", TsDecode.map2 (\found error -> ListDevicesErr { kind = found, error = error }) (TsDecode.field "kind" kind) (TsDecode.field "error" TsDecode.string) )
         , ( "AcquireCamOk", TsDecode.map2 (\device cam -> AcquireCamOk { device = device, cam = cam }) (TsDecode.field "device" TsDecode.string) (TsDecode.field "cam" (TsDecode.map CamHandle TsDecode.value)) )

@@ -165,9 +165,14 @@ type Clipboard
 
 type Assist
     = Resting
+    | Capturing Question
     | Asking String
     | Proposed { base : String, plan : Assist.Plan }
     | Declined String
+
+
+type alias Question =
+    { prompt : String, code : String }
 
 
 type alias Preference =
@@ -1463,6 +1468,9 @@ react msg model =
                 Asking _ ->
                     ( assisted Resting model, Http.cancel "openai" )
 
+                Capturing _ ->
+                    ( assisted Resting model, Cmd.none )
+
                 Resting ->
                     ( model, Cmd.none )
 
@@ -1488,30 +1496,27 @@ react msg model =
                         answer =
                             case asked.prompt of
                                 Just prompt ->
-                                    ( assisted (Asking asked.code) model
-                                    , ask GotPatches
-                                        (Assist.ask
-                                            { session = chosen.session
-                                            , model = chosen.model.slug
-                                            , effort = chosen.effort
-                                            , speed =
-                                                case chosen.model.fastest of
-                                                    Codex.Fast ->
-                                                        chosen.speed
+                                    case ( chosen.model.vision, model.gpu ) of
+                                        ( Codex.Sighted, Acquired _ ) ->
+                                            ( assisted (Capturing { prompt = prompt, code = asked.code }) model, Cmd.none )
 
-                                                    Codex.Standard ->
-                                                        Codex.Standard
-                                            , prompt = prompt
-                                            , code = asked.code
-                                            }
-                                        )
-                                    )
+                                        ( Codex.Sighted, Acquiring ) ->
+                                            question chosen { prompt = prompt, code = asked.code } Nothing model
+
+                                        ( Codex.Sighted, Unavailable _ ) ->
+                                            question chosen { prompt = prompt, code = asked.code } Nothing model
+
+                                        ( Codex.Blind, _ ) ->
+                                            question chosen { prompt = prompt, code = asked.code } Nothing model
 
                                 Nothing ->
                                     ( model, Cmd.none )
                     in
                     case chosen.assist of
                         Asking _ ->
+                            update CancelPressed model
+
+                        Capturing _ ->
                             update CancelPressed model
 
                         Resting ->
@@ -1547,6 +1552,9 @@ react msg model =
                 Resting ->
                     ( model, Cmd.none )
 
+                Capturing _ ->
+                    ( model, Cmd.none )
+
                 Proposed _ ->
                     ( model, Cmd.none )
 
@@ -1563,6 +1571,9 @@ react msg model =
                         ( assisted (Declined "The code changed since asking.") model, Cmd.none )
 
                 Resting ->
+                    ( model, Cmd.none )
+
+                Capturing _ ->
                     ( model, Cmd.none )
 
                 Asking _ ->
@@ -1609,9 +1620,11 @@ react msg model =
 
                 beat =
                     turned - toFloat (floor turned)
+
+                ticked =
+                    { model | time = time, tap = { tap | beat = beat } }
             in
-            ( { model | time = time, tap = { tap | beat = beat } }
-            , case ( model.gpu, model.viewport ) of
+            case ( model.gpu, model.viewport ) of
                 ( Acquired { handle, rendered }, Just viewport ) ->
                     case Maybe.andThen (\shown -> Maybe.map (Tuple.pair shown) (bind model shown.bindings)) rendered of
                         Just ( { pipeline, uniforms }, bound ) ->
@@ -1619,7 +1632,8 @@ react msg model =
                                 shared =
                                     Maybe.map (.handle >> Interop.sound) (open model.tab)
                             in
-                            InteropPorts.fromElm
+                            ( ticked
+                            , InteropPorts.fromElm
                                 (Interop.Draw
                                     { gpu = handle
                                     , pipeline = pipeline
@@ -1692,22 +1706,38 @@ react msg model =
                                     , tabs = bound.tabs
                                     , peers = bound.peers
                                     , spectra = bound.spectra
+                                    , capture =
+                                        case assist model.openai of
+                                            Capturing _ ->
+                                                True
+
+                                            Resting ->
+                                                False
+
+                                            Asking _ ->
+                                                False
+
+                                            Proposed _ ->
+                                                False
+
+                                            Declined _ ->
+                                                False
                                     , samplers = bound.samplers
                                     }
                                 )
+                            )
 
                         Nothing ->
-                            Cmd.none
+                            captured Nothing ticked
 
                 ( Acquired _, Nothing ) ->
-                    Cmd.none
+                    captured Nothing ticked
 
                 ( Acquiring, _ ) ->
-                    Cmd.none
+                    captured Nothing ticked
 
                 ( Unavailable _, _ ) ->
-                    Cmd.none
-            )
+                    captured Nothing ticked
 
         MouseMoved x y ->
             ( { model | mouse = { x = x, y = y } }, Cmd.none )
@@ -2021,6 +2051,12 @@ react msg model =
         GotInterop (Ok (Interop.GpuLost _)) ->
             ( { model | gpu = Acquiring }, acquire )
 
+        GotInterop (Ok (Interop.CaptureOk { image })) ->
+            captured (Just image) model
+
+        GotInterop (Ok (Interop.CaptureErr _)) ->
+            captured Nothing model
+
         GotInterop (Ok (Interop.ListDevicesOk { kind, order, devices })) ->
             case kind of
                 Interop.Cam ->
@@ -2180,6 +2216,9 @@ react msg model =
                         ( model, Cmd.none )
 
                 Resting ->
+                    ( model, Cmd.none )
+
+                Capturing _ ->
                     ( model, Cmd.none )
 
                 Asking _ ->
@@ -2784,6 +2823,9 @@ recode code model =
                 Resting ->
                     moved
 
+                Capturing _ ->
+                    moved
+
                 Asking _ ->
                     moved
 
@@ -2797,6 +2839,9 @@ recode code model =
                         Cmd.none
 
                 Resting ->
+                    Cmd.none
+
+                Capturing _ ->
                     Cmd.none
 
                 Asking _ ->
@@ -3053,6 +3098,59 @@ ask toMsg request =
         , timeout = Nothing
         , tracker = Just "openai"
         }
+
+
+question : Chosen -> Question -> Maybe String -> Model -> ( Model, Cmd Msg )
+question chosen { prompt, code } image model =
+    ( assisted (Asking code) model
+    , ask GotPatches
+        (Assist.ask
+            { session = chosen.session
+            , model = chosen.model.slug
+            , effort = chosen.effort
+            , speed =
+                case chosen.model.fastest of
+                    Codex.Fast ->
+                        chosen.speed
+
+                    Codex.Standard ->
+                        Codex.Standard
+            , prompt = prompt
+            , code = code
+            , image = image
+            }
+        )
+    )
+
+
+captured : Maybe String -> Model -> ( Model, Cmd Msg )
+captured image model =
+    case model.openai of
+        SignedIn chosen ->
+            case chosen.assist of
+                Capturing asked ->
+                    question chosen asked image model
+
+                Resting ->
+                    ( model, Cmd.none )
+
+                Asking _ ->
+                    ( model, Cmd.none )
+
+                Proposed _ ->
+                    ( model, Cmd.none )
+
+                Declined _ ->
+                    ( model, Cmd.none )
+
+        SignedOut ->
+            ( model, Cmd.none )
+
+        SigningIn _ ->
+            ( model, Cmd.none )
+
+        Refused _ ->
+            ( model, Cmd.none )
 
 
 wait : Codex.Code -> Cmd Msg
@@ -3877,13 +3975,19 @@ provider openai =
                         |> tip "Ask Open AI" (Just ( "⌥", [ "↵" ] ))
                         |> List.singleton
                         |> span [ class "contents has-[:popover-open]:[&_[data-slot^=tooltip-]]:hidden!" ]
-            in
-            case chosen.assist of
-                Asking _ ->
+
+                generating =
                     plain "Generating"
                         |> Button.startIcon (Spinner.view [ class "size-3.5!" ])
                         |> Button.toHtml [ class "gap-1.5! rounded-sm! px-1.5! text-sm! font-normal!", onClick CancelPressed ]
                         |> tip "Cancel" (Just ( "⌥", [ "↵" ] ))
+            in
+            case chosen.assist of
+                Capturing _ ->
+                    generating
+
+                Asking _ ->
+                    generating
 
                 Resting ->
                     menu
@@ -4417,6 +4521,9 @@ stroke model =
                             ( Seeking _, _ ) ->
                                 watch CaretMoved
 
+                            ( Single, Capturing _ ) ->
+                                watch CancelPressed
+
                             ( Single, Asking _ ) ->
                                 watch CancelPressed
 
@@ -4561,11 +4668,8 @@ status model =
             Broken message
 
         Nothing ->
-            case assist model.openai of
-                Declined message ->
-                    Broken ("Open AI: " ++ message)
-
-                Asking _ ->
+            let
+                asking =
                     case health model of
                         Ready ->
                             Busy "Asking Open AI…"
@@ -4575,6 +4679,16 @@ status model =
 
                         Broken message ->
                             Broken message
+            in
+            case assist model.openai of
+                Declined message ->
+                    Broken ("Open AI: " ++ message)
+
+                Capturing _ ->
+                    asking
+
+                Asking _ ->
+                    asking
 
                 Resting ->
                     health model
